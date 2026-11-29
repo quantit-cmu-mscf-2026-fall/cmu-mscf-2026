@@ -38,8 +38,9 @@ description.
   tests are in `tests/test_gate_decisions.py`.
 - **The decision rule** (QUANTIT-34): `run_gate` takes a `DecisionRule`
   (a field of the config; `gate.load_registered` reads it, with the config, from
-  `scripts/gate_crsp_v1.json`) and **`accepted` follows it**. crsp-v1's is the
-  baseline (Q5): BH at q = 0.05 on the family bootstrap p-values, so
+  `scripts/gate_crsp_v1.json`) and **`accepted` follows it**. crsp-v1's file has the
+  baseline (Q5, 2026-11-16; superseded by the frozen funnel set in
+  `docs/validation/framework.md`, not yet in a config): BH at q = 0.05 on the family bootstrap p-values, so
   `accepted` is `s1_stat <= q`. The funnel's own verdict (every stage passed,
   at the config's q1 / q4) stays on the scorecard as `funnel_pass`, reported
   beside it and never deciding; under a `funnel` rule the two columns are

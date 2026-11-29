@@ -1,8 +1,9 @@
 # Validation framework: one standard, calibrated to the generator
 
 **Proposed 2026-10-04; team decisions recorded 2026-10-05 and 2026-10-06;
-method for calibration settled 2026-10-21; thresholds to be registered from
-the real generator** (see "Decisions" at the end; three items still open). This page says how
+method for calibration settled 2026-10-21; thresholds frozen for every run,
+with stage 3, registered 2026-11-28** (see "Registered thresholds" and
+"Decisions" at the end; three items still open). This page says how
 the methods in [`../validation.md`](../validation.md) and the workstream briefs
 fit together into one decision. It adds no method of its own.
 
@@ -178,10 +179,12 @@ see the whole search.** The ledger records every trial, and the factor store
 ## Calibration
 
 This page fixes the **method**; the threshold **values** q₁, α₃ and q₄ come
-from running that method for our real generator, and are written here, with
-the date and the parameter file, before any real candidate is scored. The
-first registration, for the crsp-v1 generator, is under "Registered
-thresholds" below.
+from running that method on structures measured from our real generator, and
+are written here, with the date and the parameter file, before any real
+candidate is scored. They are registered once, for every run whose structure
+lies in the envelope they were calibrated on ("Registered thresholds: frozen
+for every run" below); the first registration, for crsp-v1 alone, is kept
+below it as the record.
 
 **What "calibrated on real data" means.** The thresholds are tuned on
 *simulated* candidate sets whose structure is measured from the real
@@ -205,7 +208,10 @@ and an annual Sharpe of 0.5 to 1.5 net of costs.
 
 **Target (decided, Q5):** one flat **end-to-end false-discovery rate of 10%**
 among candidates that pass the final stage. Incubation is a further check, not
-part of the target. No separate miss-to-false-discovery ratio: fixing the FDR
+part of the target. **A false discovery is an accepted family with no alpha
+against daily FF5 + Momentum** (decided 2026-11-28), whatever its mean return:
+a family that earns factor premia alone is not a discovery, and the
+calibration counts it against the rule. No separate miss-to-false-discovery ratio: fixing the FDR
 already implies it.
 
 **The procedure** (`scripts/calibrate_validation.py`, #68):
@@ -222,13 +228,19 @@ already implies it.
 4. Choose the set with the most mean power whose **worst-setting** FDR is at
    most 10%, with margin, because false discoveries cluster (below). A set
    that only just meets the target in simulation is not safe to register.
-5. Register it here, before scoring. Recalibrate whenever the generator
-   changes: a new agent, model, prompt set or search budget changes K and
-   the correlations, and the thresholds belong to a generator, not to the
-   project.
+5. Register it here, before scoring, for an **envelope** of structures, not
+   one run: the worst case is taken over every world of the envelope, so the
+   thresholds are frozen for every run inside it. A new agent, model, prompt
+   set or search budget changes K and the correlations; a run's measured
+   structure is checked against the envelope, and only a run outside it goes
+   back to a person, who widens the envelope, reruns this procedure and
+   registers again here before that run is scored. Thresholds are never
+   re-chosen per run (an autonomous pipeline would otherwise pick its own
+   thresholds again with every search).
 
-Stage 3 is not simulated yet (`run_funnel` passes everything there), but
-`run_gate` measures it when the config registers a factor frame
+Stage 3 is simulated by `capstone.stage3_power` (worlds with the measured
+factor exposure; `scripts/calibrate_stage3.py`), and `run_gate` measures it
+when the config registers a factor frame
 (`factors_digest`) and `thresholds.alpha3`: each stage-2 survivor's chosen
 variant (search period) is tested with `spanning.factor_alpha` as an excess
 return (the gate's matrix is dollar-neutral long-short, so no `RF` is
@@ -240,22 +252,146 @@ mean return, stage 3 the chosen variant's alpha, and variants of one idea share
 their factor exposure, so choosing the best Sharpe also chooses a high alpha
 estimate and the raw p over-rejects (about 31% at a nominal 10% in null
 families). A config that registers neither passes stage 2's survivors through, as
-before (`s3_measured` False). α₃ is registered only once it is simulated, and
-a real stage-3 gate will lower power, and possibly the FDR, below what the
-funnel alone shows.
+before (`s3_measured` False).
 
-**Baseline first (decided, Q5):** until the funnel is calibrated and shown to
-do better, the decision rule is the baseline: **BH on each family's bootstrap
-p-value** (#67), at the level its calibration registers (5% for crsp-v1; the
-10% first proposed is too loose there, see below). The baseline has no holdout behind it, so its FDR
-rests entirely on those p-values. The same procedure measures it, the funnel
-and the naive stack side by side, and the funnel replaces the baseline only
-once it beats it.
+**The funnel decides (Q5, 2026-11-28).** Until stage 3 was simulated, the
+decision rule was the baseline, **BH on each family's bootstrap p-value**
+(#67), registered at 5% for crsp-v1, because the funnel without stage 3 did
+not beat it. Counting a factor-premia family as false, the baseline's worst
+FDR is 0.83 and the funnel with stage 3 measured is safe and the more
+powerful of the safe rules, so it replaces the baseline. The baseline is still
+computed and reported alongside.
 
 **The null check still applies:** on sets with no real candidates, the
 calibrated funnel must pass almost nothing (`CLAUDE.md`, "Research hygiene").
 
+### Registered thresholds: frozen for every run (2026-11-28)
+
+**Why frozen.** The pipeline is meant to run on its own, judging new factors
+from new papers search after search. Recalibrating for each search would choose
+thresholds again every time, and no one could supervise that. So the
+thresholds are calibrated once, over an envelope of structures wider than any
+one run, and every run inside the envelope is judged with them unchanged.
+Within it the tests adapt by construction: BH to the number of families,
+`search_adjusted_pvalue` to each family's k and residual correlation, the
+bootstrap to the run's own dependence.
+
+**The envelope** (`scripts/calibrate_stage3_envelope.json`; worlds from
+`capstone.stage3_power`; factor returns a block bootstrap of the real daily
+FF5 + Momentum, 1990–2020, except where noted). Structures are measured with
+`scripts/measure_factor_structure.py` (ledger `generator-factor-structure`):
+loadings, R², residual dependence; no intercept, mean or p-value is read.
+Residual tails are matched with `scripts/match_tails.py`
+(`match_tails_stage3.json`, ledger `generator-tail-match`). Every run read
+the same cached factor history, 7,811 days from 1990-01-03 to 2020-12-31,
+`factors_frame_digest` `d766f8fa98594797…` (computed afterwards from that
+cache, written 2026-11-26 before the first run; later runs log it).
+
+| Cell | Families (variants) | Factor R², median | Residual within / across corr. | AR(1) | Tails (t, GARCH) |
+|---|---|---|---|---|---|
+| crsp-v1 | 15 (12–300) | 0.53 | 0.45 / 0.042 | 0.06 | t₆, (0.22, 0.72): kurtosis 7.0 vs 6.6 measured |
+| crsp-v1, normal factors | as crsp-v1, factors drawn from a normal | 0.53 | 0.45 / 0.042 | 0.06 | as crsp-v1 |
+| crsp-v1 stress | as crsp-v1, loadings × 1.5 | about 0.72 | 0.80 / 0.042 | 0.15 | as crsp-v1 |
+| crsp-v3-50p | 92 (6–138) | 0.30 | 0.54 / 0.041 | 0.06 | t₄.₅, (0.22, 0.70): kurtosis 10.2 vs 9.2 measured |
+| crsp-v3-50p stress | as crsp-v3-50p, loadings × 1.5 | about 0.49 | 0.80 / 0.041 | 0.15 | as crsp-v3-50p |
+
+crsp-v1 is the run re-scored after #377 (code 314d82f, data `0f09ec35146e`).
+crsp-v3-50p is the Drive run of 2026-11-15, scored **before #377** (data
+`6c1295f853f3`); it is re-measured once re-scored, and the thresholds stand if
+it stays inside the envelope. Real families are planted at 0, 1, 2 or 5 per
+world, with an information ratio on the residual of 0.5, 1.0 or 1.5; 31 years
+of search, a 5-year holdout, 1,999 bootstrap draws.
+
+**Procedure.** 150 selection seeds per cell (0–149) over q₁ ∈ {0.05, 0.1,
+0.2, 0.3}, α₃ ∈ {none, 0.02, 0.05, 0.1, 0.15, 0.2}, q₄ ∈ {0.3, 0.5, 0.7},
+with the baseline and the baseline followed by stage 3 on the same worlds.
+The rule was fixed after the selection results and before any confirmation
+result was read (three crsp-v1 confirmation cells had finished, unread): the
+registered set is the first rule, in order of selection power among the rules
+safe on the selection seeds, whose worst FDR over every cell and setting is
+also at most 0.08 on 150 fresh seeds per cell (1000–1149,
+`calibrate_stage3_envelope_confirm.json`).
+
+**The search behind it, all on the ledger** (tag `stage3` unless noted):
+- one provisional sweep on crsp-v1 alone, read before the envelope was set
+  (2026-11-27 UTC; 200 seeds; q₁ ∈ {0.05, 0.1, 0.2}, q₄ ∈ {0.3, 0.5},
+  α₃ ∈ {0.05, 0.1, 0.2, 0.3}; tails not yet matched). Its best rules sat on
+  that grid's loose edge, and the envelope's grid was widened after it, to
+  q₁ = 0.3, q₄ = 0.7 and α₃ = 0.02, where the registered q₁ and q₄ lie;
+- eleven envelope runs (`generator-calibration`): five selection cells, five
+  confirmation cells and one start the machine stopped before it wrote any
+  result;
+- two tail matches (`generator-tail-match`) and two structure measurements
+  (`generator-factor-structure`, tags `methodology` and `calibration`: crsp-v1
+  rescored and crsp-v3-50p).
+
+**Registered:**
+
+| | Value |
+|---|---|
+| Decision rule (Q5) | **The funnel**; the baseline is reported alongside |
+| Stage 1 | BH at **q₁ = 0.30** on the bootstrap family p-values (`stage1 = "bootstrap"`; at least 1,999 draws, and n_boot + 1 ≥ families / q₁) |
+| Stage 2 | No gate (as before) |
+| Stage 3 | **α₃ = 0.05**: the chosen variant's spanning alpha against daily FF5 + Momentum on the search period, adjusted for the family's k variants, BH across stage 2's survivors |
+| Stage 4 | BH at **q₄ = 0.70** across the stage-3 survivors' one-sided holdout p-values; coverage guard 0.5, as before |
+| Envelope | As measured by `measure_factor_structure.py`: 15–92 families of 6–300 variants; residual correlation 0.45–0.80 within a family (pooled over pairs), at most 0.042 across; medians across variants of the residuals' AR(1) at most 0.15, excess kurtosis at most 10.2 and squared-return AR(1) at most 0.27; median factor R² 0.30–0.72; median idle share 0, as in both runs (idle days were not simulated here; #361 calibrated them for crsp-v1). A run outside any of these is not scored with these thresholds |
+
+**Not yet in force.** No config carries this set yet. `config/e2e_crsp.toml`
+and `e2e.gate_config` still register q₁ = 0.10 and q₄ = 0.50 without stage 3
+(the row "stage 3 passed through" below), and `scripts/gate_crsp_v1.json` the
+baseline. No real run is registered for scoring until the run driver registers
+this set, its factor frame and the envelope check (the next PR).
+
+**Results on the confirmation seeds** (worst FDR over all cells and settings /
+mean power over cells):
+
+| Rule | Worst FDR | Power | False families accepted per null world |
+|---|---|---|---|
+| **Funnel, q₁ 0.30, α₃ 0.05, q₄ 0.70 (registered)** | **0.069** | **0.789** | 0.01–0.09 |
+| Funnel, q₁ 0.20, α₃ 0.05, q₄ 0.50 (next in order) | 0.060 | 0.774 | 0.01–0.08 |
+| Baseline + stage 3, q 0.10, α₃ 0.02 (best rule without a holdout) | 0.051 | 0.768 | 0.01–0.05 |
+| Funnel, q₁ 0.10, α₃ 0.10, q₄ 0.50 (not safe) | 0.088 | 0.798 | 0.03–0.12 |
+| Funnel, q₁ 0.10, q₄ 0.50, stage 3 passed through | 0.81 | 0.83 | 3.2–22 |
+| Baseline, BH at 0.05 (crsp-v1's registration) | 0.83 | 0.90 | 3.5–26 |
+
+On the selection seeds the registered set had 0.079 / 0.785; pooled over all
+300 seeds, 0.073 / 0.787. Its worst setting is crsp-v3-50p with one real
+family (0.069; 0.067 in that cell's null world); per cell
+on the confirmation seeds its worst FDR is 0.022 (crsp-v1), 0.020 (normal
+factors), 0.040 (crsp-v1 stress), 0.069 (crsp-v3-50p) and 0.035 (crsp-v3-50p
+stress), and its power 0.85, 0.85, 0.75, 0.79 and 0.70.
+
+**What it shows.**
+- Factor premia pass stage 1. Without stage 3 every rule accepts several
+  zero-alpha families per null world; the baseline at 5% accepts 3.5 in
+  crsp-v1 and 16.5 in crsp-v3-50p.
+- Stage 3 rejects more than its level on stage 1's survivors: at α₃ = 0.10
+  the funnel's worst FDR is 0.088, and BH at α₃ alone would promise 0.10
+  with every family null. The likeliest reason is that stage 1 selects
+  families whose residual returns happened to be high, which tilts their
+  alpha p-values; it is why α₃ is small. Testing stage 3 across all families
+  instead of stage 1's survivors is untested.
+- At the same standard the funnel finds about 2 points more real families
+  than the best rule without a holdout (0.789 vs 0.768), and keeps the
+  holdout, whose protection against what the simulation leaves out
+  (look-ahead, regime change, search the ledger missed) the simulation can't
+  value.
+- Drawing factors from a normal instead of the real history changes little
+  (0.020 vs 0.022 for the registered set in crsp-v1).
+
+**Limits.** q₁ = 0.30 and q₄ = 0.70 are the loose edge of the grid swept; looser
+values were not tried. A null family here has exactly zero alpha; a real
+family's alpha net of costs is likely below zero, so the simulated false
+rate is if anything high. Loadings within a family vary independently by
+factor and variant. Every family's loadings are rescaled by the run's median
+residual volatility, so the simulated factor share is the measured one only
+at that median: the simulated R² median is about 0.52 for crsp-v1 (0.53
+measured) and 0.38 for crsp-v3-50p (0.30 measured).
+
 ### Registered thresholds: crsp-v1 (2026-11-16)
+
+Superseded for scoring by the frozen set above (crsp-v1 lies in its envelope);
+kept as the record of the first registration.
 
 **Generator:** `factor-trees/claude-opus-5/v7/agent-deepen`, run `crsp-v1`,
 data version `6c1295f853f3`, discovery period 1990-01-03 to 2020-12-31. The
@@ -373,8 +509,9 @@ idle-run length, counted from its first to its last return. If crsp-v1's idle sh
 near 0.5, the funnel column reported beside the baseline says little, and the guard
 should be set relative to each variant's own activity rather than to the calendar.
 
-These thresholds belong to this generator. A new agent, model, prompt set or
-search budget needs `measure_generator.py` and a new calibration.
+These thresholds belonged to this generator. Superseded (2026-11-28) by the
+frozen set and its envelope: a new generator is checked against the envelope
+(Calibration, step 5) instead of calibrated anew.
 
 ### What the method's test runs showed (2026-10-06, synthetic; #68)
 
@@ -434,11 +571,12 @@ Recorded 2026-10-05 and 2026-10-06 from the review of #50; updated 2026-10-21.
 | Q2 | Stage-1 gate when families exist | Carl's bootstrap max + BH. Local FDR (#54) is a graded score, and replaces the gate only if the harness shows a real power gain at our base rate |
 | Q3 | Stage-4 gate: deflated Sharpe, Romano–Wolf or SPA | **Proposed from calibration:** BH across the survivors' holdout p-values; the deflated Sharpe becomes a graded score (#68) |
 | Q4 | Where the search is recorded | The factor store, for lineage; the ledger, for trials with computed performance. **Not implemented yet:** a per-trial record of whether a result was shown to the agent. Results reach the agent through the deepen scorer (#79), which records no such exposure; that audit is a follow-up |
-| Q5 | Calibration target | A flat 10% end-to-end FDR; the baseline (BH on the bootstrap family p-values, #67) decides until the funnel beats it, at the level calibration registers (crsp-v1: q = 0.05) |
+| Q5 | Calibration target | A flat 10% end-to-end FDR, a false discovery being an accepted family with no FF5 + Momentum alpha (2026-11-28). The baseline (BH on the bootstrap family p-values, #67) decided until the funnel beat it; the funnel with stage 3 decides from 2026-11-28 |
 | — | Where stage 2's fresh data comes from | **Proposed from calibration:** no separate period; stage 2 reports graded robustness checks and the holdout confirms (#68) |
-| — | Stage 3's gate is the spanning alpha test | **To confirm** with its owner |
-| — | Stage 3's frequency: monthly anomaly portfolios or daily factors (#75) | **Daily** (#75): Fama–French five factors plus momentum first; Chen & Zimmermann's monthly anomaly portfolios considered later. α₃ is registered for the daily test once stage 3 is built |
-| — | Funnel or bootstrap baseline as the deciding rule | **Baseline for crsp-v1** (registered 2026-11-16): the funnel didn't beat it in calibration. Revisit if the team weighs the holdout's protection higher |
+| — | Stage 3's gate is the spanning alpha test | **To confirm** with its owner. α₃ is calibrated for this test (2026-11-28); a different test would need its own calibration |
+| — | Stage 3's frequency: monthly anomaly portfolios or daily factors (#75) | **Daily** (#75): Fama–French five factors plus momentum first; Chen & Zimmermann's monthly anomaly portfolios considered later. α₃ = 0.05 registered for the daily test (2026-11-28) |
+| — | Funnel or bootstrap baseline as the deciding rule | **The funnel, with stage 3** (registered 2026-11-28): once factor premia count as false, the baseline's worst FDR is 0.83. Before that, the baseline for crsp-v1 (2026-11-16) |
+| — | Thresholds per run or frozen | **Frozen** (2026-11-28): calibrated once over an envelope of structures; a run outside the envelope goes to a person before it is scored |
 
 ## What this page changes, and what it doesn't
 

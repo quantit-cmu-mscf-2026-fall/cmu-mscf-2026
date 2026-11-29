@@ -1,0 +1,18 @@
+{
+  "about": "Tails for calibrate_stage3_envelope.json: run as a coarse grid, then refined (both logged as generator-tail-match on 2026-11-28); this is their union. Chosen: crsp-v1 t_df 6, garch [0.22, 0.72]; crsp-v3-50p t_df 4.5, garch [0.22, 0.70].",
+  "targets": {
+    "crsp-v1": "scripts/factor_structure_crsp_v1.json",
+    "crsp-v3-50p": "scripts/factor_structure_crsp_v3_50p_pre377.json"
+  },
+  "t_df": [4.0, 4.5, 5.0, 6.0, 7.0, 8.0, null],
+  "garch": [[0.05, 0.90], [0.08, 0.88], [0.10, 0.85], [0.12, 0.80], [0.15, 0.75], [0.20, 0.70],
+            [0.20, 0.72], [0.22, 0.70], [0.22, 0.72], [0.24, 0.70], [0.25, 0.70], [0.26, 0.68],
+            [0.26, 0.70]],
+  "seeds": [0, 3],
+  "search_years": 31,
+  "holdout_years": 0.5,
+  "variants": [10, 10, 10],
+  "within_corr": 0.5,
+  "across_corr": 0.04,
+  "ar1": 0.06
+}
