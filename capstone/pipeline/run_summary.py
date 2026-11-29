@@ -10,8 +10,8 @@ ranked by net Sharpe.
 `summarize_workdir` rebuilds the summary from the files a finished search left (manifest,
 factor store, saved summary frame, usage) and the ledger: no model, no data. It reads
 the summary frame through `manifest.read_frames`, so an edited frame is refused.
-Stage 3 is reported as the manifest has it ("unmeasured": it is not registered for this
-run, with no `factors_digest` or `alpha3`, until `alpha3` is calibrated).
+Stage 3 is reported as the manifest has it ("measured" when the run registered
+`alpha3` and the factor frame's digest, else "unmeasured").
 """
 
 from __future__ import annotations

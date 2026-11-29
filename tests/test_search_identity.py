@@ -36,6 +36,8 @@ def _digest_without_optional_fields(config):
             del content[name]
     del content["concurrency"], content["resources"], content["thresholds_source"]
     assert content.pop("deepen_max_children_per_family") is None  # unset: not in the digest
+    if content["envelope"] is None:  # unset: not in the digest
+        del content["envelope"]
     text = json.dumps(content, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

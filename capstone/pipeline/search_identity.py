@@ -20,6 +20,7 @@ from capstone.pipeline.config import E2EConfig
 _OPTIONAL_FIELDS = ("deepen_on_budget", "paper_mode", "placebo", "placebo_seed")
 _OPTIONAL_FIELDS += ("regime_operators",)  # the market-regime operators
 _OPTIONAL_FIELDS += ("deepen_max_children_per_family",)  # the per-family deepen cap
+_OPTIONAL_FIELDS += ("envelope",)
 _RUNTIME_FIELDS = (
     "concurrency",
     "resources",

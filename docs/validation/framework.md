@@ -334,13 +334,19 @@ also at most 0.08 on 150 fresh seeds per cell (1000–1149,
 | Stage 2 | No gate (as before) |
 | Stage 3 | **α₃ = 0.05**: the chosen variant's spanning alpha against daily FF5 + Momentum on the search period, adjusted for the family's k variants, BH across stage 2's survivors |
 | Stage 4 | BH at **q₄ = 0.70** across the stage-3 survivors' one-sided holdout p-values; coverage guard 0.5, as before |
-| Envelope | As measured by `measure_factor_structure.py`: 15–92 families of 6–300 variants; residual correlation 0.45–0.80 within a family (pooled over pairs), at most 0.042 across; medians across variants of the residuals' AR(1) at most 0.15, excess kurtosis at most 10.2 and squared-return AR(1) at most 0.27; median factor R² 0.30–0.72; median idle share 0, as in both runs (idle days were not simulated here; #361 calibrated them for crsp-v1). A run outside any of these is not scored with these thresholds |
+| Envelope | As measured by `capstone.structure.factor_structure`: 15–92 families of 6–300 variants; residual correlation 0.4476–0.80 within a family (pooled over pairs), at most 0.042 across; medians across variants of the residuals' AR(1) at most 0.15, excess kurtosis at most 10.2 and squared-return AR(1) at most 0.27; median factor R² 0.296–0.72; median idle share 0, as in both runs (idle days were not simulated here; #361 calibrated them for crsp-v1). The lower bounds are the measured crsp-v1 correlation and crsp-v3-50p R². A run outside any of these is not scored with these thresholds |
+| File | `scripts/gate_frozen.json` (`capstone.envelope.load_frozen`) |
 
-**Not yet in force.** No config carries this set yet. `config/e2e_crsp.toml`
-and `e2e.gate_config` still register q₁ = 0.10 and q₄ = 0.50 without stage 3
-(the row "stage 3 passed through" below), and `scripts/gate_crsp_v1.json` the
-baseline. No real run is registered for scoring until the run driver registers
-this set, its factor frame and the envelope check (the next PR).
+**How a run is held to it.** `config/e2e_crsp.toml` states this set and names
+the file (`[gate] envelope`). At registration (`pipeline.manifest.register_search`)
+a real-data run is refused unless its thresholds equal the file's and its
+structure, measured on the search matrix against the run's FF5 + Momentum frame
+(`pipeline.stage3.factor_frame`), lies inside the envelope
+(`envelope.OutsideEnvelope` names each bound it breaks); nothing is registered
+then. Inside, the gate config registers α₃ and the frame's digest, and the
+manifest records the check and the file's digest. The gate run must be handed
+the same frame. `scripts/gate_crsp_v1.json` stays as crsp-v1's first
+registration; crsp-v1 is scored under this set by registering it again.
 
 **Results on the confirmation seeds** (worst FDR over all cells and settings /
 mean power over cells):

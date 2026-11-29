@@ -6,20 +6,24 @@ no market data.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 
+import pandas as pd
 import pytest
 from test_factor_evaluation import fake_rows
 from test_pipeline_search_steps import _config, _run
 
-from capstone import gate, runlog
+from capstone import envelope, gate, intake, runlog
 from capstone.factors.evaluation import build_panel
 from capstone.funnel import Thresholds
-from capstone.pipeline import e2e, manifest
-from capstone.pipeline.config import REPO, load_config
+from capstone.pipeline import e2e, manifest, stage3
+from capstone.pipeline.config import REPO, Stage3Settings, load_config
 from capstone.pipeline.search_identity import config_digest
 from capstone.scorecard import TrialScope
+
+FROZEN = REPO / "scripts" / "gate_frozen.json"
 
 
 @pytest.fixture(scope="module")
@@ -181,3 +185,143 @@ def test_load_config_records_where_the_thresholds_came_from(tmp_path):
     e2e.check_thresholds(real)
     with pytest.raises(e2e.ThresholdsNotRegistered):
         e2e.check_thresholds(empty)
+
+
+def _nothing_registered(workdir):
+    assert not [e for e in runlog.read_entries() if e["name"] == gate.REGISTRATION_NAME]
+    assert not (workdir / manifest.MANIFEST_FILE).exists()
+
+
+def test_with_alpha3_the_factor_frames_digest_is_registered(tmp_path, panel, ledger):
+    config, found, workdir = _registered(tmp_path, panel)
+    measured = replace(
+        config,
+        thresholds=replace(config.thresholds, alpha3=0.05),
+        stage3=Stage3Settings("synthetic", seed=1),
+    )
+    record = _register(measured, found, workdir)
+    registered = gate.GateConfig.from_dict(record.gate_config)
+    gate_input = intake.from_evaluation(
+        found.matrix, found.summary, generator=e2e.generator_name(measured), data_version="v1"
+    )
+    frame = stage3.factor_frame(measured.stage3, gate_input.returns.index)
+    assert registered.factors_digest == record.factors_digest == gate.factors_frame_digest(frame)
+    assert registered.thresholds.alpha3 == 0.05 and record.stage3 == manifest.STAGE3_MEASURED
+
+
+def test_a_synthetic_run_is_not_envelope_checked(tmp_path, panel, ledger):
+    config, found, workdir = _registered(tmp_path, panel)
+    assert _register(config, found, workdir).envelope is None
+
+
+def test_without_alpha3_a_synthetic_run_builds_no_factor_frame(
+    tmp_path, panel, ledger, monkeypatch
+):
+    config, found, workdir = _registered(tmp_path, panel)
+    unused = replace(config, stage3=Stage3Settings("ff5_momentum"))
+
+    def refuse():
+        raise AssertionError("the French factors were loaded")
+
+    monkeypatch.setattr(stage3, "load_ff5_momentum", refuse)
+    assert _register(unused, found, workdir).stage3 == manifest.STAGE3_UNMEASURED
+
+
+def test_a_frozen_registration_sets_the_decision_rule_and_coverage(tmp_path):
+    config = _config(tmp_path)
+    frozen = envelope.FrozenGate(
+        thresholds=config.thresholds,
+        decision_rule=gate.DecisionRule("baseline", q=0.05),
+        min_holdout_coverage=0.8,
+        min_n_boot=1999,
+        envelope=envelope.load_frozen(FROZEN).envelope,
+    )
+    registered = e2e.gate_config(config, "v1", 5, frozen=frozen)
+    assert registered.decision_rule == gate.DecisionRule("baseline", q=0.05)
+    assert registered.min_holdout_coverage == 0.8
+    default = e2e.gate_config(config, "v1", 5)
+    assert default.decision_rule == gate.DecisionRule("funnel")
+    assert default.min_holdout_coverage == gate.DEFAULT_MIN_HOLDOUT_COVERAGE
+
+
+def test_alpha3_without_a_factor_frame_is_refused_before_registering(tmp_path, panel, ledger):
+    config, found, workdir = _registered(tmp_path, panel)
+    unmeasurable = replace(config, thresholds=replace(config.thresholds, alpha3=0.05))
+    with pytest.raises(ValueError, match="alpha3 is set"):
+        _register(unmeasurable, found, workdir)
+    _nothing_registered(workdir)
+
+
+def test_gate_config_refuses_alpha3_and_a_digest_one_without_the_other(tmp_path):
+    config = _config(tmp_path)
+    with_alpha3 = replace(config, thresholds=replace(config.thresholds, alpha3=0.05))
+    with pytest.raises(ValueError, match="needs both"):
+        e2e.gate_config(with_alpha3, "v1", 5)
+    with pytest.raises(ValueError, match="needs both"):
+        e2e.gate_config(config, "v1", 5, factors_digest="0" * 64)
+
+
+REAL = dict(
+    data_label="crsp-x",
+    envelope="scripts/gate_frozen.json",
+    thresholds=envelope.load_frozen(FROZEN).thresholds,
+    stage3=Stage3Settings("ff5_momentum"),
+    n_boot=1999,
+)
+
+
+def _real(config):
+    return replace(config, **REAL)
+
+
+@pytest.fixture
+def french(monkeypatch):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+
+
+def test_a_real_run_outside_the_envelope_is_refused_before_registering(
+    tmp_path, panel, ledger, french
+):
+    config, found, workdir = _registered(tmp_path, panel)
+    with pytest.raises(envelope.OutsideEnvelope, match="outside the envelope"):
+        _register(_real(config), found, workdir)
+    _nothing_registered(workdir)
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"envelope": None}, r"needs \[gate\] envelope"),
+        ({"thresholds": Thresholds(stage1="bootstrap", alpha3=0.05)}, "differ from the frozen"),
+        ({"stage3": Stage3Settings("none")}, r"alpha3 is set but \[stage3\] is none"),
+        ({"n_boot": 999}, "below the frozen floor 1999"),
+        ({"stage3": Stage3Settings("synthetic")}, "ff5_momentum"),
+    ],
+)
+def test_a_real_run_off_the_frozen_registration_is_refused(tmp_path, panel, ledger, change, says):
+    config, found, workdir = _registered(tmp_path, panel)
+    with pytest.raises(ValueError, match=says):
+        _register(replace(_real(config), **change), found, workdir)
+    _nothing_registered(workdir)
+
+
+def test_a_real_run_inside_the_envelope_registers_under_its_frozen_file(
+    tmp_path, panel, ledger, french, monkeypatch
+):
+    frozen_file = tmp_path / "frozen.json"
+    frozen = json.loads(FROZEN.read_text(encoding="utf-8"))
+    frozen |= {"decision_rule": {"rule": "baseline", "q": 0.05}, "min_holdout_coverage": 0.8}
+    frozen_file.write_text(json.dumps(frozen), encoding="utf-8")
+    config, found, workdir = _registered(tmp_path, panel, **REAL | {"envelope": str(frozen_file)})
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    record = _register(config, found, workdir)
+    registered = gate.GateConfig.from_dict(record.gate_config)
+    assert registered.decision_rule == gate.DecisionRule("baseline", q=0.05)
+    assert registered.min_holdout_coverage == 0.8
+    assert registered.thresholds.alpha3 == 0.05 and record.stage3 == manifest.STAGE3_MEASURED
+    assert record.envelope == {
+        "file": str(frozen_file),
+        "file_digest": hashlib.sha256(frozen_file.read_bytes()).hexdigest(),
+        "violations": [],
+    }

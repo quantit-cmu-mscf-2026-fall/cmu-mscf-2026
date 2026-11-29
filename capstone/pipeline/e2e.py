@@ -21,9 +21,8 @@ search's. All model calls go through one counter (`pipeline.budget`).
 The panel is the caller's: this module reads no market data.
 
 `gate_config` builds the gate registration for a finished search (the draws sized
-for its families, the trial scope of its run and data tags). Stage 3 is not
-registered for this run (`factors_digest=None`, no `alpha3`) until `alpha3` is
-calibrated.
+for its families, the trial scope of its run and data tags, and stage 3's factor
+frame digest when the thresholds set `alpha3`).
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from pathlib import Path
 import pandas as pd
 
 from capstone import gate
+from capstone.envelope import FrozenGate, load_frozen
 from capstone.factors import store, tree
 from capstone.factors.deepen import (
     LEDGER_TAGS,
@@ -50,9 +50,10 @@ from capstone.factors.paper_pool import run_isolated
 from capstone.factors.pipeline import run as run_papers
 from capstone.factors.scoring import EvaluationScorer
 from capstone.factors.sources import FileSource
+from capstone.funnel import thresholds_dict
 from capstone.pipeline import panel_pool
 from capstone.pipeline.budget import BudgetedClient
-from capstone.pipeline.config import E2EConfig
+from capstone.pipeline.config import REPO, E2EConfig
 from capstone.scorecard import TrialScope
 
 __all__ = [
@@ -60,6 +61,7 @@ __all__ = [
     "Search",
     "ThresholdsNotRegistered",
     "check_thresholds",
+    "frozen_registration",
     "gate_config",
     "generator_name",
     "report_path",
@@ -119,18 +121,55 @@ def check_thresholds(config: E2EConfig, *, allow_default_thresholds: bool = Fals
         )
 
 
+def frozen_registration(config: E2EConfig) -> FrozenGate | None:
+    """The frozen registration a real-data run is held to (None for a synthetic run),
+    from the config alone, so a driver can refuse before any model call. Raises
+    ValueError for `alpha3` with `[stage3] factors = "none"`, and for a real-data run
+    without `[gate] envelope`, with thresholds other than the file's, with fewer
+    bootstrap draws than its floor, or with stage-3 factors other than FF5 + Momentum."""
+    if config.thresholds.alpha3 is not None and config.stage3.factors == "none":
+        raise ValueError(f"{config.run_id}: thresholds.alpha3 is set but [stage3] is none")
+    if config.synthetic:
+        return None
+    if config.envelope is None:
+        raise ValueError(f"{config.run_id}: a real-data run needs [gate] envelope")
+    frozen = load_frozen(REPO / config.envelope)
+    if thresholds_dict(config.thresholds) != thresholds_dict(frozen.thresholds):
+        raise ValueError(
+            f"{config.run_id}: [gate.thresholds] differ from the frozen set in {config.envelope}"
+        )
+    if config.stage3.factors != "ff5_momentum":
+        raise ValueError(
+            f'{config.run_id}: a real-data run needs [stage3] factors = "ff5_momentum"'
+        )
+    if config.n_boot < frozen.min_n_boot:
+        raise ValueError(
+            f"{config.run_id}: n_boot {config.n_boot} is below the frozen floor {frozen.min_n_boot}"
+        )
+    return frozen
+
+
 def gate_config(
     config: E2EConfig,
     data_version: str,
     n_families: int,
     *,
+    factors_digest: str | None = None,
+    frozen: FrozenGate | None = None,
     allow_default_thresholds: bool = False,
 ) -> gate.GateConfig:
     """The run's gate registration: `sized_n_boot` draws, the trial scope of every run
     on this data and search period (this one included, so a rerun under a new run id
-    keeps the earlier runs' trials in the charge). Stage 3 is not registered for
-    this run (`factors_digest=None`, no `alpha3`) until `alpha3` is calibrated."""
+    keeps the earlier runs' trials in the charge), and `factors_digest`, the digest of
+    stage 3's factor frame (`pipeline.stage3.factor_frame`). With `frozen`, the decision
+    rule and coverage guard are its; otherwise the gate's defaults. Refuses `alpha3`
+    without a digest and a digest without `alpha3`."""
     check_thresholds(config, allow_default_thresholds=allow_default_thresholds)
+    if (config.thresholds.alpha3 is None) != (factors_digest is None):
+        raise ValueError(
+            "stage 3 needs both thresholds.alpha3 and the factor frame's digest; "
+            f"got alpha3={config.thresholds.alpha3!r}, factors_digest={factors_digest!r}"
+        )
     return gate.GateConfig(
         search_end=config.search_end,
         holdout_start=config.holdout_start,
@@ -141,7 +180,15 @@ def gate_config(
         n_boot=sized_n_boot(config.n_boot, n_families, config.thresholds.q1),
         seed=config.seed,
         trial_scope=TrialScope(include_tags=(config.run_tag, config.data_tag)),
-        factors_digest=None,
+        factors_digest=factors_digest,
+        **(
+            {}
+            if frozen is None
+            else {
+                "decision_rule": frozen.decision_rule,
+                "min_holdout_coverage": frozen.min_holdout_coverage,
+            }
+        ),
     )
 
 

@@ -221,6 +221,13 @@ def test_a_variant_that_never_trades_is_left_out_of_the_measurement():
     assert mfs.factor_structure(returns, family, factors)["n_variants_dropped"] == 1
 
 
+def test_a_run_too_short_to_fit_any_variant_is_refused():
+    mfs = load_script("measure_factor_structure")
+    returns, family, factors, _ = synthetic_run(n=200)
+    with pytest.raises(ValueError, match="no variant"):
+        mfs.factor_structure(returns, family, factors)
+
+
 def test_one_seed_counts_a_factor_only_acceptance_as_false(tmp_path):
     cs3 = load_script("calibrate_stage3")
     path = tmp_path / "structure.json"

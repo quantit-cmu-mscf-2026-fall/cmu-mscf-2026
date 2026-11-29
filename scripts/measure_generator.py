@@ -24,102 +24,12 @@ import argparse
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-from capstone.gate import HOLDOUT_OPENS
 from capstone.runlog import log_run
+from capstone.structure import MIN_OVERLAP, measure, search_period_only
 
-MIN_OVERLAP = 252  # days two variants must share for their correlation to count
-
-
-def search_period_only(returns: pd.DataFrame) -> pd.DataFrame:
-    """`returns` unchanged; raises ValueError if any date is on or after `HOLDOUT_OPENS`."""
-    last = returns.index.max()
-    if len(returns) and last.date() >= HOLDOUT_OPENS:
-        raise ValueError(
-            f"the matrix runs to {last.date()}, past the search period: the holdout opens "
-            f"{HOLDOUT_OPENS}, and its structure is not measured"
-        )
-    return returns
-
-
-def _pair_means(corr: pd.DataFrame, family: pd.Series) -> tuple[float, float, float]:
-    """Mean pairwise correlation within a family, across families, and within a factor."""
-    c = corr.to_numpy()
-    fam = family.reindex(corr.index).to_numpy()
-    factor = np.array([v.split("-")[0] for v in corr.index])
-    upper = np.triu(np.ones_like(c, dtype=bool), k=1) & np.isfinite(c)
-    same_fam = fam[:, None] == fam[None, :]
-    same_factor = factor[:, None] == factor[None, :]
-    return (
-        float(c[upper & same_fam].mean()),
-        float(c[upper & ~same_fam].mean()),
-        float(c[upper & same_factor].mean()),
-    )
-
-
-def _within_by_family(corr: pd.DataFrame, family: pd.Series) -> dict[str, float]:
-    """Mean pairwise correlation within each family, so no one family's pairs dominate."""
-    out = {}
-    for name, members in family.groupby(family).groups.items():
-        c = corr.loc[members, members].to_numpy()
-        upper = np.triu(np.ones_like(c, dtype=bool), k=1) & np.isfinite(c)
-        out[str(name)] = round(float(c[upper].mean()), 4)
-    return out
-
-
-def _live(s: pd.Series) -> pd.Series:
-    """`s` from its first to its last return: days before inception are not idle days."""
-    return s.loc[s.first_valid_index() : s.last_valid_index()]
-
-
-def _mean_run(idle: pd.Series) -> float:
-    """Mean length of a variant's runs of idle (NaN) days; NaN if never idle."""
-    flags = np.r_[False, idle.to_numpy(), False].astype(int)
-    starts, ends = np.flatnonzero(np.diff(flags) == 1), np.flatnonzero(np.diff(flags) == -1)
-    return float((ends - starts).mean()) if len(starts) else np.nan
-
-
-def measure(returns: pd.DataFrame, family: pd.Series) -> dict:
-    """Structure of a dates x variants matrix with one family label per variant."""
-    returns = returns[family.index]
-    corr = returns.corr(min_periods=MIN_OVERLAP)
-    within, across, within_factor = _pair_means(corr, family)
-    by_family = _within_by_family(corr, family)
-
-    demeaned = returns - returns.mean()  # centred only; the mean itself is never kept
-    ar1 = returns.apply(lambda s: s.dropna().autocorr(1))
-    sq_ar1 = (demeaned**2).apply(lambda s: s.dropna().autocorr(1))
-    kurt = returns.apply(lambda s: s.dropna().kurt())  # excess kurtosis
-    days = returns.notna().sum()
-    live = {c: _live(returns[c]) for c in returns.columns if returns[c].notna().any()}
-    idle_share = pd.Series({c: s.isna().mean() for c, s in live.items()})
-    idle_runs = pd.Series({c: _mean_run(s.isna()) for c, s in live.items()})
-    variants = family.value_counts()
-
-    def q(s: pd.Series) -> dict:
-        p25, p50, p75 = s.quantile([0.25, 0.5, 0.75])
-        return {"p25": round(p25, 4), "median": round(p50, 4), "p75": round(p75, 4)}
-
-    return {
-        "n_families": int(variants.size),
-        "variants_per_family": sorted(int(v) for v in variants),
-        "n_variants": int(variants.sum()),
-        "n_dates": int(len(returns)),
-        "dates": [str(returns.index.min().date()), str(returns.index.max().date())],
-        "days_per_variant": q(days),
-        "idle_share": q(idle_share),
-        "idle_run": q(idle_runs.dropna()),
-        "within_family_corr": round(within, 4),
-        "across_family_corr": round(across, 4),
-        "within_factor_corr": round(within_factor, 4),
-        "within_family_corr_by_family": by_family,
-        "within_family_corr_family_median": round(float(np.median(list(by_family.values()))), 4),
-        "ar1": q(ar1),
-        "excess_kurtosis": q(kurt),
-        "squared_ar1": q(sq_ar1),
-    }
+__all__ = ["MIN_OVERLAP", "main", "measure", "search_period_only"]
 
 
 def main() -> None:
