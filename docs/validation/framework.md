@@ -451,12 +451,23 @@ config is a new hash, so on its own it would allow a look per registration. The
 look that no registration renews is `holdout_authority` (#231): one durable look
 at the dataset, spent before any read, authorized by a named person, with
 shared-data reads past 2020-12-31 refused while `CAPSTONE_HOLDOUT_GUARD` is on
-(except a date-only calendar read). The two are not connected yet: `run_gate`
-does not call `holdout_authority`, and a provider that passes `run_gate`'s
-arguments to `open_once` fails after the gate has logged its look, since
-`open_once` needs ISO dates and the survivors' ids frozen in its protocol
-beforehand. Connecting them, with a test, comes before crsp-v1's holdout is
-opened.
+(except a date-only calendar read). The two are connected (2026-11-30):
+`run_gate` opens a holdout that reaches 2021 on non-synthetic data only under
+an authorized protocol of the real dataset, and refuses before logging its
+look a protocol that is unauthorized, for another config or period, or names
+other candidates than the stage-3 survivors. The scoring step
+(`pipeline.score`) runs in two parts with a person between them:
+`prepare_holdout` computes the survivors without opening anything
+(`gate.stage3_survivors`) and saves the protocol naming them, with the run's
+envelope check as its calibration evidence; once a person authorizes it
+(`holdout_authority.authorize`), `score` runs the gate, which opens the
+holdout through `open_once` and writes the report. A protocol binds the
+`capstone` code and the library versions it was prepared under: if either
+changes before `score`, it can never be scored, and the dataset takes no
+other protocol. So it is prepared only on the code that will score, with the
+real-data provider merged, and nothing changes until the look. Still to build: the
+real-data provider of the survivors' holdout returns (a panel past 2020, read
+under the look's access).
 
 **Superseded hashes (2026-11-18).** `8bda49ec…` and `5e89d78a…` are superseded by `5f590f13…`.
 The decision rule, q, stage thresholds and data are unchanged. `5e89d78a…` → `8bda49ec…` added the
