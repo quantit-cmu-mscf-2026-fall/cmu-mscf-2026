@@ -276,6 +276,14 @@ def test_each_cell_overrides_the_shared_parameters():
     with pytest.raises(ValueError):
         cs3.cells(p | {"cells": [{"name": "a"}, {"name": "a"}]})
     assert [c["name"] for c in cs3.select_cells(p, ["b"])] == ["b"]
+    own = cs3.cells(p | {"cells": [{"name": "a"}, {"name": "b", "seeds": [5, 8]}]})
+    assert [(w["name"], s) for w, s in cs3.jobs_for(own)] == [
+        ("a", 0),
+        ("a", 1),
+        ("b", 5),
+        ("b", 6),
+        ("b", 7),
+    ]
     with pytest.raises(ValueError):
         cs3.select_cells(p, ["c"])
 
