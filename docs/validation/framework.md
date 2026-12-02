@@ -310,7 +310,15 @@ result was read (three crsp-v1 confirmation cells had finished, unread): the
 registered set is the first rule, in order of selection power among the rules
 safe on the selection seeds, whose worst FDR over every cell and setting is
 also at most 0.08 on 150 fresh seeds per cell (1000–1149,
-`calibrate_stage3_envelope_confirm.json`).
+`calibrate_stage3_envelope_confirm.json`). That rule picked q₁ 0.30, q₄ 0.70.
+**On review (2026-12-02) the next set in the same order, q₁ 0.20, q₄ 0.50,
+was registered instead**, after the confirmation results were known: at
+q₄ = 0.70 a lone survivor passes stage 4 with a holdout p up to 0.70 (a
+5-year holdout Sharpe down to about −0.23; 70% of zero-alpha survivors pass),
+so the holdout would hardly reject anything, and its protection against what
+the simulation leaves out is the reason it is kept. At q₄ = 0.50 a lone
+survivor needs a positive holdout mean. The switch is stricter at both
+stages and passed the same confirmation.
 
 **The search behind it, all on the ledger** (tag `stage3` unless noted):
 - one provisional sweep on crsp-v1 alone, read before the envelope was set
@@ -330,10 +338,10 @@ also at most 0.08 on 150 fresh seeds per cell (1000–1149,
 | | Value |
 |---|---|
 | Decision rule (Q5) | **The funnel**; the baseline is reported alongside |
-| Stage 1 | BH at **q₁ = 0.30** on the bootstrap family p-values (`stage1 = "bootstrap"`; at least 1,999 draws, and n_boot + 1 ≥ families / q₁) |
+| Stage 1 | BH at **q₁ = 0.20** on the bootstrap family p-values (`stage1 = "bootstrap"`; at least 1,999 draws, and n_boot + 1 ≥ families / q₁) |
 | Stage 2 | No gate (as before) |
 | Stage 3 | **α₃ = 0.05**: the chosen variant's spanning alpha against daily FF5 + Momentum on the search period, adjusted for the family's k variants, BH across stage 2's survivors |
-| Stage 4 | BH at **q₄ = 0.70** across the stage-3 survivors' one-sided holdout p-values; coverage guard 0.5, as before |
+| Stage 4 | BH at **q₄ = 0.50** across the stage-3 survivors' one-sided holdout p-values; coverage guard 0.5, as before |
 | Envelope | As measured by `measure_factor_structure.py`: 15–92 families of 6–300 variants; residual correlation 0.45–0.80 within a family (pooled over pairs), at most 0.042 across; medians across variants of the residuals' AR(1) at most 0.15, excess kurtosis at most 10.2 and squared-return AR(1) at most 0.27; median factor R² 0.30–0.72; median idle share 0, as in both runs (idle days were not simulated here; #361 calibrated them for crsp-v1). A run outside any of these is not scored with these thresholds |
 
 **Not yet in force.** No config carries this set yet. `config/e2e_crsp.toml`
@@ -347,19 +355,20 @@ mean power over cells):
 
 | Rule | Worst FDR | Power | False families accepted per null world |
 |---|---|---|---|
-| **Funnel, q₁ 0.30, α₃ 0.05, q₄ 0.70 (registered)** | **0.069** | **0.789** | 0.01–0.09 |
-| Funnel, q₁ 0.20, α₃ 0.05, q₄ 0.50 (next in order) | 0.060 | 0.774 | 0.01–0.08 |
+| **Funnel, q₁ 0.20, α₃ 0.05, q₄ 0.50 (registered)** | **0.060** | **0.774** | 0.01–0.08 |
+| Funnel, q₁ 0.30, α₃ 0.05, q₄ 0.70 (first by the selection rule; not registered, above) | 0.069 | 0.789 | 0.01–0.09 |
 | Baseline + stage 3, q 0.10, α₃ 0.02 (best rule without a holdout) | 0.051 | 0.768 | 0.01–0.05 |
 | Funnel, q₁ 0.10, α₃ 0.10, q₄ 0.50 (not safe) | 0.088 | 0.798 | 0.03–0.12 |
 | Funnel, q₁ 0.10, q₄ 0.50, stage 3 passed through | 0.81 | 0.83 | 3.2–22 |
 | Baseline, BH at 0.05 (crsp-v1's registration) | 0.83 | 0.90 | 3.5–26 |
 
-On the selection seeds the registered set had 0.079 / 0.785; pooled over all
-300 seeds, 0.073 / 0.787. Its worst setting is crsp-v3-50p with one real
-family (0.069; 0.067 in that cell's null world); per cell
-on the confirmation seeds its worst FDR is 0.022 (crsp-v1), 0.020 (normal
-factors), 0.040 (crsp-v1 stress), 0.069 (crsp-v3-50p) and 0.035 (crsp-v3-50p
-stress), and its power 0.85, 0.85, 0.75, 0.79 and 0.70.
+On the selection seeds the registered set had 0.073 / 0.765; pooled over all
+300 seeds, 0.067 / 0.769. Its worst setting is crsp-v3-50p's null world
+(0.060); per cell on the confirmation seeds its worst FDR is 0.027 (crsp-v1),
+0.017 (normal factors), 0.040 (crsp-v1 stress), 0.060 (crsp-v3-50p) and 0.040
+(crsp-v3-50p stress), and its power 0.83, 0.84, 0.74, 0.78 and 0.69. By
+strength, it finds 38% of real families at an information ratio of 0.5, 95%
+at 1.0 and 99% at 1.5.
 
 **What it shows.**
 - Factor premia pass stage 1. Without stage 3 every rule accepts several
@@ -371,16 +380,14 @@ stress), and its power 0.85, 0.85, 0.75, 0.79 and 0.70.
   families whose residual returns happened to be high, which tilts their
   alpha p-values; it is why α₃ is small. Testing stage 3 across all families
   instead of stage 1's survivors is untested.
-- At the same standard the funnel finds about 2 points more real families
-  than the best rule without a holdout (0.789 vs 0.768), and keeps the
-  holdout, whose protection against what the simulation leaves out
-  (look-ahead, regime change, search the ledger missed) the simulation can't
-  value.
+- At the same standard the funnel finds about as many real families as the
+  best rule without a holdout (0.774 vs 0.768) and keeps the holdout, whose
+  protection against what the simulation leaves out (look-ahead, regime
+  change, search the ledger missed) the simulation can't value.
 - Drawing factors from a normal instead of the real history changes little
-  (0.020 vs 0.022 for the registered set in crsp-v1).
+  (0.017 vs 0.027 for the registered set in crsp-v1).
 
-**Limits.** q₁ = 0.30 and q₄ = 0.70 are the loose edge of the grid swept; looser
-values were not tried. A null family here has exactly zero alpha; a real
+**Limits.** A null family here has exactly zero alpha; a real
 family's alpha net of costs is likely below zero, so the simulated false
 rate is if anything high. Loadings within a family vary independently by
 factor and variant. Every family's loadings are rescaled by the run's median
