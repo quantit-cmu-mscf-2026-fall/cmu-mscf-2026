@@ -25,7 +25,7 @@ is added on top), plus `factor_structure` (the path of
 `measure_factor_structure.py`'s JSON), `sweep.alpha3`, optionally
 `loading_scale` and `factor_draw` ("normal", the default, or "block": a block
 bootstrap of the real daily factors over the structure's `factor_dates`), and
-optionally `cells`: a list of named overrides of any of these. Each cell is a
+optionally `cells`: a list of named overrides of any of these, `seeds` included. Each cell is a
 world of the envelope; a rule's worst FDR is its worst over every cell and
 setting, its power the mean over cells. `--cell` runs only the cells named, so
 an envelope can run a cell at a time, each to its own `--out`; `--summarise`
@@ -200,6 +200,11 @@ def summarise_envelope(rows: pd.DataFrame, target: float, margin: float):
     return by_rule.sort_values(["safe", "mean_power"], ascending=False), table
 
 
+def jobs_for(worlds: list[dict]) -> list[tuple[dict, int]]:
+    """(world, seed) for every seed of each world's `seeds`, its own or the file's."""
+    return [(world, seed) for world in worlds for seed in range(*world["seeds"])]
+
+
 def select_cells(p: dict, names: list[str] | None) -> list[dict]:
     worlds = cells(p)
     if not names:
@@ -240,7 +245,6 @@ def main() -> None:
         if history is not None:
             histories[world["name"]] = gate.factors_frame_digest(history)
         cg._min_holdout_obs(world)
-    seeds = range(*p["seeds"])
     log_run(
         "generator-calibration",
         params={k: v for k, v in p.items() if k != "seeds"}
@@ -253,8 +257,8 @@ def main() -> None:
         tags=["synthetic", "calibration", "stage3"],
         notes=f"{args.params.name}; capstone.stage3_power worlds, stage 1 bootstrap",
     )
-    print(f"{len(worlds)} worlds x {len(seeds)} seeds; target FDR {p['target_fdr']}")
-    jobs = [(world, seed) for world in worlds for seed in seeds]
+    jobs = jobs_for(worlds)
+    print(f"{len(worlds)} worlds, {len(jobs)} world-seeds; target FDR {p['target_fdr']}")
     with ProcessPoolExecutor(args.workers) as pool:
         rows = pd.DataFrame([r for batch in pool.map(one_seed, jobs) for r in batch])
     if args.out:

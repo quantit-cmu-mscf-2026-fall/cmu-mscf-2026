@@ -52,6 +52,7 @@ __all__ = [
 ]
 
 MANIFEST_FILE = "manifest.json"
+REFUSAL_FILE = "envelope_refusal.json"
 MATRIX_FILE = "search/matrix.parquet"
 SUMMARY_FILE = "search/summary.parquet"
 STAGE3_UNMEASURED = "unmeasured"
@@ -144,17 +145,33 @@ def read_frames(workdir: str | Path, manifest: RunManifest) -> tuple[pd.DataFram
 
 
 def frozen_envelope_check(
-    config: E2EConfig, returns: pd.DataFrame, family: pd.Series, factors: pd.DataFrame
+    config: E2EConfig,
+    returns: pd.DataFrame,
+    family: pd.Series,
+    factors: pd.DataFrame,
+    *,
+    refusal: Path | None = None,
 ) -> tuple[dict, envelope.FrozenGate] | None:
     """A real-data run's envelope check and its frozen registration (None for a
     synthetic run): `e2e.frozen_registration`'s refusals, then `OutsideEnvelope`
-    for a structure outside the envelope."""
+    for a structure outside the envelope, after writing the violations to
+    `refusal` when given."""
     frozen = e2e.frozen_registration(config)
     if frozen is None:
         return None
     path = REPO / config.envelope
     structure, violations = envelope.check(returns, family, factors, frozen.envelope)
     if violations:
+        if refusal is not None:
+            refusal.write_text(
+                json.dumps(
+                    {"file": config.envelope, "violations": violations, "structure": structure},
+                    indent=2,
+                    default=str,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         raise envelope.OutsideEnvelope(
             f"{config.run_id} is outside the envelope of {config.envelope}: "
             + "; ".join(violations)
@@ -174,6 +191,8 @@ def register_search(
 ) -> RunManifest:
     """Register the search's gate config, save its frames and write its manifest.
 
+    The matrix and summary are saved first, so a refused search keeps its scored
+    frames; an envelope refusal also leaves `REFUSAL_FILE` with every bound broken.
     Refuses, before registering anything: a workdir that already has a manifest,
     thresholds that are the bare defaults on real data, a real-data run that fails
     `frozen_envelope_check`, `alpha3` without a stage-3 frame, and fewer ledger
@@ -190,7 +209,16 @@ def register_search(
     factors = None
     if config.thresholds.alpha3 is not None or not config.synthetic:
         factors = stage3.factor_frame(config.stage3, funnel_input.returns.index)
-    checked = frozen_envelope_check(config, funnel_input.returns, funnel_input.family, factors)
+    (workdir / MATRIX_FILE).parent.mkdir(parents=True, exist_ok=True)
+    found.matrix.to_parquet(workdir / MATRIX_FILE)
+    found.summary.to_parquet(workdir / SUMMARY_FILE)
+    checked = frozen_envelope_check(
+        config,
+        funnel_input.returns,
+        funnel_input.family,
+        factors,
+        refusal=workdir / REFUSAL_FILE,
+    )
     record, frozen = checked if checked is not None else (None, None)
     digest = None if config.thresholds.alpha3 is None else gate.factors_frame_digest(factors)
     registered = e2e.gate_config(
@@ -205,10 +233,6 @@ def register_search(
     if trials < found.matrix.shape[1]:
         raise ValueError(f"{trials} trials in scope for {found.matrix.shape[1]} variants: log them")
     gate.register(registered)
-
-    (workdir / MATRIX_FILE).parent.mkdir(parents=True, exist_ok=True)
-    found.matrix.to_parquet(workdir / MATRIX_FILE)
-    found.summary.to_parquet(workdir / SUMMARY_FILE)
     manifest = RunManifest(
         run_id=config.run_id,
         run_tag=config.run_tag,

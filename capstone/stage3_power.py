@@ -33,6 +33,7 @@ __all__ = [
     "FactorStructure",
     "accepted_with_stage3",
     "exposed_side",
+    "exposed_world",
     "family_stage3_pvalues",
     "planted_returns",
     "simulate_factors",
@@ -135,6 +136,24 @@ def _loadings(structure: FactorStructure, family: pd.Series, seed: int) -> np.nd
     return (base + noise) * (VOL / structure.median_daily_resid_vol)
 
 
+def exposed_world(
+    spec: PowerSpec,
+    structure: FactorStructure,
+    seed: int,
+    *,
+    history: pd.DataFrame | None = None,
+) -> tuple[FamilySet, pd.DataFrame]:
+    """`power.null_world` with factor exposure added, and its factor frame
+    (`simulate_factors`, from `history` when given). No statistics."""
+    fs = null_world(spec, seed)
+    factors = simulate_factors(structure, fs.returns.index, seed, history)
+    exposure = factors[FF5_MOMENTUM_REGRESSORS].to_numpy() @ _loadings(structure, fs.family, seed).T
+    returns = fs.returns + pd.DataFrame(
+        exposure, index=fs.returns.index, columns=fs.returns.columns
+    )
+    return FamilySet(returns, fs.family, fs.truth, fs.n_search, fs.n_holdout), factors
+
+
 def exposed_side(
     spec: PowerSpec,
     structure: FactorStructure,
@@ -142,19 +161,12 @@ def exposed_side(
     *,
     history: pd.DataFrame | None = None,
 ) -> tuple[NullSide, pd.DataFrame]:
-    """`power.null_side` on a world with factor exposure, and its factor frame
-    (`simulate_factors`, from `history` when given)."""
-    fs = null_world(spec, seed)
-    factors = simulate_factors(structure, fs.returns.index, seed, history)
-    exposure = factors[FF5_MOMENTUM_REGRESSORS].to_numpy() @ _loadings(structure, fs.family, seed).T
-    returns = fs.returns + pd.DataFrame(
-        exposure, index=fs.returns.index, columns=fs.returns.columns
-    )
-    dates = returns.index
-    ends = dict(search_end=dates[fs.n_search - 1], holdout_start=dates[fs.n_search])
+    """`power.null_side` on `exposed_world`, and its factor frame."""
+    world, factors = exposed_world(spec, structure, seed, history=history)
+    dates = world.returns.index
+    ends = dict(search_end=dates[world.n_search - 1], holdout_start=dates[world.n_search])
     kwargs = dict(**ends, n_boot=spec.n_boot, seed=seed, q=spec.bootstrap_q)
-    stats = funnel.family_statistics(returns, fs.family, **kwargs)["reuse"]
-    world = FamilySet(returns, fs.family, fs.truth, fs.n_search, fs.n_holdout)
+    stats = funnel.family_statistics(world.returns, world.family, **kwargs)["reuse"]
     return NullSide(world, kwargs, stats), factors
 
 

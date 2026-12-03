@@ -287,6 +287,9 @@ def test_a_real_run_outside_the_envelope_is_refused_before_registering(
     with pytest.raises(envelope.OutsideEnvelope, match="outside the envelope"):
         _register(_real(config), found, workdir)
     _nothing_registered(workdir)
+    assert (workdir / manifest.MATRIX_FILE).exists() and (workdir / manifest.SUMMARY_FILE).exists()
+    refusal = json.loads((workdir / manifest.REFUSAL_FILE).read_text(encoding="utf-8"))
+    assert refusal["file"] == "scripts/gate_frozen.json" and refusal["violations"]
 
 
 @pytest.mark.parametrize(
