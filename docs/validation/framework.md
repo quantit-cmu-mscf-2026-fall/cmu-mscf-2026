@@ -387,13 +387,33 @@ at 1.0 and 99% at 1.5.
 - Drawing factors from a normal instead of the real history changes little
   (0.017 vs 0.027 for the registered set in crsp-v1).
 
+**Verification (2026-12-03; `calibrate_stage3_verify.json`, fresh seeds from
+2000).** The registered set on three more cells, from Cal's review: the
+binding cell re-run on crsp-v3-50p's re-scored structure with 300 seeds, and
+one cell past each of the envelope's two lower bounds as first written.
+
+| Cell | Worst FDR (95% interval) | Power | Baseline at 5% |
+|---|---|---|---|
+| crsp-v3-50p re-scored (300 seeds) | 0.037 (±0.021) | 0.76 | 0.66 |
+| crsp-v1, residual correlation 0.35 (150 seeds) | 0.023 (±0.024) | 0.83 | 0.67 |
+| crsp-v3-50p re-scored, loadings × 0.65 (300 seeds) | **0.074** (±0.030) | 0.81 | 0.47 |
+
+The low-loading cell is now the binding one: with less factor exposure,
+stage 1 picks families more on residual luck, which tilts their stage-3
+alpha p-values. It passed narrowly on its first 150 seeds (0.077), so 150
+more were run (the cell's second entry) and the two are read together; at
+300 seeds it meets the 0.08 limit, but its interval reaches 0.10. The ledger
+holds these four runs (`generator-calibration`, tag `stage3`) and the
+re-measured crsp-v3-50p (`generator-factor-structure`).
+
 **Limits.** A null family here has exactly zero alpha; a real
 family's alpha net of costs is likely below zero, so the simulated false
 rate is if anything high. Loadings within a family vary independently by
 factor and variant. Every family's loadings are rescaled by the run's median
-residual volatility, so the simulated factor share is the measured one only
-at that median: the simulated R² median is about 0.52 for crsp-v1 (0.53
-measured) and 0.38 for crsp-v3-50p (0.30 measured).
+residual volatility, so a simulated world's factor share is not the run's:
+the simulated R² median is about 0.40 in the crsp-v1 cells (0.53 measured)
+and 0.39 in the crsp-v3-50p cells (0.30 measured). The envelope is
+therefore measured on the simulated worlds, not on the runs.
 
 ### Registered thresholds: crsp-v1 (2026-11-16)
 
