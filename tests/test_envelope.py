@@ -22,7 +22,7 @@ def structure(name: str) -> dict:
 
 def test_the_frozen_file_holds_the_registered_set():
     frozen = envelope.load_frozen(FROZEN)
-    assert frozen.thresholds == Thresholds(stage1="bootstrap", q1=0.3, q4=0.7, alpha3=0.05)
+    assert frozen.thresholds == Thresholds(stage1="bootstrap", q1=0.2, q4=0.5, alpha3=0.05)
     assert frozen.decision_rule.rule == "funnel"
     assert frozen.min_holdout_coverage == 0.5
     assert frozen.min_n_boot == 1999
@@ -99,3 +99,61 @@ def test_the_family_count_and_sizes_are_the_gates_not_the_fitted_ones():
     assert bounds.violations(measured, big) == [
         "most variants in a family 301 is outside [-inf, 300]"
     ]
+
+
+def _load_bounds_script():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("envelope_bounds", SCRIPTS / "envelope_bounds.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def small_cell(**changes):
+    return {
+        "name": "small",
+        "factor_structure": "scripts/factor_structure_crsp_v1.json",
+        "variants": [6, 6, 8],
+        "within_corr": 0.5,
+        "across_corr": 0.04,
+        "ar1": 0.05,
+        "t_df": None,
+        "garch": None,
+        "search_years": 3,
+        "holdout_years": 1,
+        "n_boot": 99,
+        "factor_draw": "normal",
+        "seeds": [0, 1],
+    } | changes
+
+
+def test_a_simulated_world_is_measured_as_a_real_run_is():
+    eb = _load_bounds_script()
+    low, high = (eb.cell_statistics(small_cell(within_corr=c), seeds=2) for c in (0.3, 0.8))
+    assert (low["families"], low["fewest_variants"], low["most_variants"]) == (3, 6, 8)
+    assert low["within_family_corr"] < high["within_family_corr"]
+    assert 0 < low["r2_median"] < 1 and low["idle_share_median"] == 0
+
+
+def test_the_bounds_span_the_cells_and_load_as_an_envelope():
+    eb = _load_bounds_script()
+    row = dict(
+        families=15,
+        fewest_variants=12,
+        most_variants=300,
+        within_family_corr=0.4,
+        across_family_corr=0.03,
+        ar1_median=0.05,
+        excess_kurtosis_median=7.0,
+        squared_ar1_median=0.25,
+        r2_median=0.4,
+        idle_share_median=0.0,
+    )
+    other = row | dict(
+        families=92, fewest_variants=6, most_variants=138, within_family_corr=0.7, r2_median=0.2
+    )
+    got = eb.bounds([row, other])
+    assert got["families"] == [15, 92] and got["variants_per_family"] == [6, 300]
+    assert got["within_family_corr"] == [0.4, 0.7] and got["r2_median"] == [0.2, 0.4]
+    assert envelope.Envelope.from_dict(got).families == (15, 92)
