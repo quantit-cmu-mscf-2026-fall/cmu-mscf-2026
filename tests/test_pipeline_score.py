@@ -8,13 +8,13 @@ import pandas as pd
 import pytest
 from holdout_fakes import approve
 from test_factor_evaluation import fake_rows
-from test_pipeline_manifest import _register, _registered
+from test_pipeline_manifest import REAL, _register, _registered
 
-from capstone import gate, runlog
+from capstone import envelope, gate, runlog
 from capstone import holdout_authority as authority
 from capstone.factors.evaluation import build_panel
-from capstone.pipeline import e2e, score
-from capstone.pipeline.config import Stage3Settings
+from capstone.pipeline import e2e, score, stage3
+from capstone.pipeline.config import REPO, Stage3Settings
 
 DATASET = "synthetic:e2e-market"
 SOURCES = {"synthetic_daily": "1" * 64}
@@ -109,6 +109,8 @@ def test_an_authorized_score_spends_the_one_look_and_writes_the_report(search, t
     assert authority.status(protocol, synthetic_root=tmp_path)["state"] == "SPENT"
     registered = score.gate_inputs(workdir, config).registered
     assert e2e.report_path(workdir, registered).exists()
+    saved = pd.read_parquet(workdir / score.HOLDOUT_RETURNS_FILE)
+    assert sorted(saved.columns) == protocol.payload["candidate_ids"]
     assert result.header.config_hash == registered.config_hash
     with pytest.raises(gate.HoldoutAlreadyOpened):
         score.score(workdir, config, holdout=provider, authorizer="owner", synthetic_root=tmp_path)
@@ -149,3 +151,53 @@ def test_a_synthetic_search_cannot_prepare_the_real_datasets_protocol(search):
             sources=SOURCES,
         )
     assert not (workdir / score.PROTOCOL_FILE).exists()
+
+
+def test_holdout_returns_are_kept_when_the_gate_then_fails(search, tmp_path):
+    config, workdir = search
+    protocol = prepare(config, workdir)
+    approve(protocol, tmp_path)
+
+    def one_column_too_many(ids, start, end, access):
+        frame = Provider()(ids, start, end, access)
+        return frame.assign(extra=0.0)
+
+    with pytest.raises(ValueError, match="the look is spent"):
+        score.score(
+            workdir,
+            config,
+            holdout=one_column_too_many,
+            authorizer="owner",
+            synthetic_root=tmp_path,
+        )
+    assert "extra" in pd.read_parquet(workdir / score.HOLDOUT_RETURNS_FILE).columns
+
+
+def test_a_real_look_needs_a_run_registered_under_a_frozen_registration(search, monkeypatch):
+    config, workdir = search
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    with pytest.raises(authority.HoldoutSealed, match="frozen registration"):
+        score.prepare_holdout(
+            workdir,
+            config,
+            dataset=authority.REAL_DATASET,
+            source_version="v1",
+            sources=SOURCES,
+        )
+    assert not (workdir / score.PROTOCOL_FILE).exists()
+
+
+def test_a_frozen_file_changed_after_registration_is_refused(tmp_path, panel, ledger, monkeypatch):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    frozen_file = tmp_path / "frozen.json"
+    frozen_file.write_bytes((REPO / "scripts" / "gate_frozen.json").read_bytes())
+    config, found, workdir = _registered(tmp_path, panel, **REAL | {"envelope": str(frozen_file)})
+    _register(config, found, workdir)
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    changed = json.loads(frozen_file.read_text(encoding="utf-8")) | {"min_holdout_coverage": 0.8}
+    frozen_file.write_text(json.dumps(changed), encoding="utf-8")
+    with pytest.raises(authority.HoldoutSealed, match="changed since"):
+        score.score(workdir, config, holdout=Provider(), authorizer="owner")
+    assert gate_looks() == []

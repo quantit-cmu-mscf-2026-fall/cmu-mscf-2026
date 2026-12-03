@@ -14,6 +14,7 @@ it on the code that will score, and change neither until `score` has run.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,14 +23,23 @@ import pandas as pd
 
 from capstone import gate, holdout_authority, intake
 from capstone.artifacts import canonical, digest
+from capstone.funnel import thresholds_dict
 from capstone.pipeline import e2e, manifest, stage3
-from capstone.pipeline.config import E2EConfig
+from capstone.pipeline.config import REPO, E2EConfig
 from capstone.pipeline.search_identity import config_digest
 from capstone.scorecard import GateResult, write_report
 
-__all__ = ["PROTOCOL_FILE", "GateInputs", "gate_inputs", "prepare_holdout", "score"]
+__all__ = [
+    "HOLDOUT_RETURNS_FILE",
+    "PROTOCOL_FILE",
+    "GateInputs",
+    "gate_inputs",
+    "prepare_holdout",
+    "score",
+]
 
 PROTOCOL_FILE = "holdout_protocol.json"
+HOLDOUT_RETURNS_FILE = "holdout_returns.parquet"
 
 
 @dataclass(frozen=True)
@@ -62,6 +72,52 @@ def gate_inputs(workdir: str | Path, config: E2EConfig) -> GateInputs:
     return GateInputs(registered, record, gate_input.returns, gate_input.family, factors)
 
 
+def _check_frozen(inputs: GateInputs, config: E2EConfig) -> None:
+    """For a real look: the registration must be the frozen one, unchanged since."""
+    registered = inputs.registered
+    if not gate.reaches_real_holdout(registered):
+        return
+    frozen = e2e.frozen_registration(config)
+    record = inputs.record.envelope
+    if frozen is None or record is None:
+        raise holdout_authority.HoldoutSealed(
+            f"{config.run_id}: a real look needs a run registered under a frozen registration"
+        )
+    if record["file_digest"] != hashlib.sha256((REPO / record["file"]).read_bytes()).hexdigest():
+        raise holdout_authority.HoldoutSealed(
+            f"{record['file']} changed since {config.run_id} was registered against it"
+        )
+    registered_as = (
+        thresholds_dict(registered.thresholds),
+        registered.decision_rule,
+        registered.min_holdout_coverage,
+    )
+    if (
+        registered_as
+        != (
+            thresholds_dict(frozen.thresholds),
+            frozen.decision_rule,
+            frozen.min_holdout_coverage,
+        )
+        or registered.n_boot < frozen.min_n_boot
+    ):
+        raise holdout_authority.HoldoutSealed(
+            f"{config.run_id}: the registered gate config is not the frozen set in {record['file']}"
+        )
+
+
+def _saving(holdout, path: Path):
+    """`holdout`, with what it returns saved to `path` before the gate checks it."""
+
+    def provider(ids, start, end, access):
+        frame = holdout(ids, start, end, access)
+        if isinstance(frame, pd.DataFrame):
+            frame.to_parquet(path)
+        return frame
+
+    return provider
+
+
 def _procedure_id(registered: gate.GateConfig) -> str:
     return digest({"procedure": "capstone.pipeline.score", "config_hash": registered.config_hash})
 
@@ -78,8 +134,10 @@ def prepare_holdout(
     survivor). `dataset` must be `holdout_authority.REAL_DATASET` exactly when the
     registered holdout is the real one (`gate.reaches_real_holdout`); `sources` maps
     each file the holdout read will use to its SHA-256. The manifest's envelope check
-    is cited as the calibration evidence."""
+    is cited as the calibration evidence. For a real look, refuses a run not registered
+    under its config's frozen registration, or one whose frozen file has changed."""
     inputs = gate_inputs(workdir, config)
+    _check_frozen(inputs, config)
     survivors = gate.stage3_survivors(
         inputs.registered, inputs.returns, inputs.family, factors=inputs.factors
     )
@@ -138,10 +196,13 @@ def score(
     synthetic_root: str | Path | None = None,
 ) -> GateResult:
     """Run the registered gate once under the saved protocol and write its report;
-    returns the result. Refuses, before anything is opened, survivors without a
-    saved protocol (`prepare_holdout` first) and an edited protocol file."""
+    returns the result. The holdout returns are saved to `HOLDOUT_RETURNS_FILE` as
+    soon as the provider gives them. Refuses, before anything is opened, survivors
+    without a saved protocol (`prepare_holdout` first), an edited protocol file, and
+    what `prepare_holdout` refuses for a real look."""
     workdir = Path(workdir)
     inputs = gate_inputs(workdir, config)
+    _check_frozen(inputs, config)
     protocol = _saved_protocol(workdir)
     if protocol is None and gate.stage3_survivors(
         inputs.registered, inputs.returns, inputs.family, factors=inputs.factors
@@ -153,7 +214,7 @@ def score(
         inputs.registered,
         inputs.returns,
         inputs.family,
-        holdout=holdout,
+        holdout=holdout if protocol is None else _saving(holdout, workdir / HOLDOUT_RETURNS_FILE),
         authorizer=authorizer,
         factors=inputs.factors,
         protocol=protocol,

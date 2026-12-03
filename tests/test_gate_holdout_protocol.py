@@ -189,8 +189,9 @@ def test_a_synthetic_gate_without_a_protocol_is_unchanged(ledger, m):
 
 @pytest.fixture
 def real_store(tmp_path, monkeypatch):
-    """The real dataset's authority store, in a temporary HOME."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
 
 
 def real_protocol(config, candidates):
