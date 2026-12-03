@@ -389,21 +389,25 @@ at 1.0 and 99% at 1.5.
 
 **Verification (2026-12-03; `calibrate_stage3_verify.json`, fresh seeds from
 2000).** The registered set on three more cells, from Cal's review: the
-binding cell re-run on crsp-v3-50p's re-scored structure with 300 seeds, and
-one cell past each of the envelope's two lower bounds as first written.
+binding cell re-run on crsp-v3-50p's re-scored structure with 300 seeds, one
+cell past each of the envelope's two lower bounds as first written, and one
+with more correlation across families: the GARCH variance lowers measured
+correlation, so the cells measured 0.033 across families against the runs'
+0.042.
 
 | Cell | Worst FDR (95% interval) | Power | Baseline at 5% |
 |---|---|---|---|
 | crsp-v3-50p re-scored (300 seeds) | 0.037 (±0.021) | 0.76 | 0.66 |
 | crsp-v1, residual correlation 0.35 (150 seeds) | 0.023 (±0.024) | 0.83 | 0.67 |
 | crsp-v3-50p re-scored, loadings × 0.65 (300 seeds) | **0.074** (±0.030) | 0.81 | 0.47 |
+| crsp-v3-50p re-scored, across-family correlation 0.06 (150 seeds) | 0.030 (±0.027) | 0.75 | 0.70 |
 
 The low-loading cell is now the binding one: with less factor exposure,
 stage 1 picks families more on residual luck, which tilts their stage-3
 alpha p-values. It passed narrowly on its first 150 seeds (0.077), so 150
 more were run (the cell's second entry) and the two are read together; at
 300 seeds it meets the 0.08 limit, but its interval reaches 0.10. The ledger
-holds these four runs (`generator-calibration`, tag `stage3`) and the
+holds these five runs (`generator-calibration`, tag `stage3`) and the
 re-measured crsp-v3-50p (`generator-factor-structure`).
 
 **Limits.** A null family here has exactly zero alpha; a real
