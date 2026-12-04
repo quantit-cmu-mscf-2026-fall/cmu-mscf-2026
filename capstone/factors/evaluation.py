@@ -19,7 +19,10 @@ validation stack), one column per `factor_id`.
   annual accounting fields too (`capstone.factors.fundamentals`), each value
   visible only from its `sd.available_from` date.
 - **Holdout guard**: the discovery period ends `DISCOVERY_END`; nothing after
-  it is loaded, and a panel holding a later date is refused.
+  it is loaded, and a panel holding a later date is refused. The one exception
+  is `holdout_panel`, built only under the active holdout look's access
+  (`holdout_authority.open_once`); `evaluate_factors` refuses it, so it is
+  never scored or logged as a search.
 - **Factor to returns** (`factor_returns`): the factor's value on universe
   stocks, traded by the project's one backtest (`backtest.backtest_frame`)
   as dollar-neutral weights with gross exposure 1; a weight set at day t's
@@ -56,6 +59,7 @@ from typing import Literal, get_args
 import numpy as np
 import pandas as pd
 
+from capstone import holdout_authority
 from capstone import shared_data as sd
 from capstone.backtest import backtest_frame, sharpe_ratio, to_weights
 from capstone.evaluate import sharpe_test
@@ -147,6 +151,18 @@ def build_panel(
     The daily fields are the same with or without them.
     """
     _check_dates(pd.Index(daily["date"]))
+    return _panel(daily, data_version, fundamentals)
+
+
+def holdout_panel(daily: pd.DataFrame, data_version: str = "", *, access) -> Panel:
+    """`build_panel` over rows reaching past `DISCOVERY_END`, for the holdout's one
+    look: `access` must be the active look's (`holdout_authority.validate_access`),
+    and no row may pass the look's frozen end."""
+    holdout_authority.validate_access(access, end=str(pd.Timestamp(daily["date"].max()).date()))
+    return _panel(daily, data_version, None)
+
+
+def _panel(daily: pd.DataFrame, data_version: str, fundamentals: pd.DataFrame | None) -> Panel:
     rows = daily.assign(
         returns=sd.daily_returns(daily),
         spread=sd.quoted_spread(daily),

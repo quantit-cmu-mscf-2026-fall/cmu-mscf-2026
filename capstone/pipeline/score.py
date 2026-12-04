@@ -129,21 +129,30 @@ def prepare_holdout(
     dataset: str,
     source_version: str,
     sources: dict[str, str],
+    provider=None,
 ) -> holdout_authority.FinalHoldoutProtocol | None:
     """The frozen protocol for this search's one look, saved for review (None: no
     survivor). `dataset` must be `holdout_authority.REAL_DATASET` exactly when the
     registered holdout is the real one (`gate.reaches_real_holdout`); `sources` maps
     each file the holdout read will use to its SHA-256. The manifest's envelope check
-    is cited as the calibration evidence. For a real look, refuses a run not registered
-    under its config's frozen registration, or one whose frozen file has changed."""
+    is cited as the calibration evidence. `provider` (a `holdout_returns.HoldoutReturns`)
+    is rehearsed on the search period first: it must reproduce the saved search matrix
+    for the survivors. For a real look, refuses a run not registered under its config's
+    frozen registration, one whose frozen file has changed, and no provider."""
     inputs = gate_inputs(workdir, config)
     _check_frozen(inputs, config)
+    registered = inputs.registered
+    if provider is None and gate.reaches_real_holdout(registered):
+        raise holdout_authority.HoldoutSealed(
+            f"{config.run_id}: a real look needs its holdout provider rehearsed first"
+        )
     survivors = gate.stage3_survivors(
         inputs.registered, inputs.returns, inputs.family, factors=inputs.factors
     )
     if not survivors:
         return None
-    registered = inputs.registered
+    if provider is not None:
+        provider.rehearse(list(survivors))
     if (dataset == holdout_authority.REAL_DATASET) != gate.reaches_real_holdout(registered):
         raise holdout_authority.HoldoutSealed(
             f"{config.run_id}: dataset {dataset!r} does not match the registered holdout"
