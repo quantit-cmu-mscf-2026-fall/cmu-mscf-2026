@@ -186,3 +186,20 @@ def test_default_thresholds_on_real_data_are_refused_before_loading(tmp_path, ro
     with pytest.raises(ThresholdsNotRegistered):
         _go(tmp_path, config, loader, client=client)
     assert loader.asked == [] and client.calls == 0
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"envelope": None}, r"needs \[gate\] envelope"),
+        ({"envelope": "scripts/gate_frozen.json"}, "differ from the frozen"),
+    ],
+)
+def test_a_real_run_off_its_frozen_registration_is_refused_before_loading(
+    tmp_path, rows, ledger, change, says
+):
+    config = replace(_config_for(tmp_path), data_label="crsp-fixture", **change)
+    loader, client = Loader(rows), ScriptedClient()
+    with pytest.raises(ValueError, match=says):
+        _go(tmp_path, config, loader, client=client)
+    assert loader.asked == [] and client.calls == 0

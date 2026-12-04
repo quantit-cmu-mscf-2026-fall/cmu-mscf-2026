@@ -5,7 +5,7 @@
 The stage-3 calibration simulates residuals with Student-t innovations and a
 GARCH(1,1) variance (`synth.make_return_matrix`'s `t_df` and `garch`). This
 simulates every (t_df, garch) pair of the file's grid, measures the result with
-`measure_generator.measure`, the measurement the run's residuals went through,
+`capstone.structure.measure`, the measurement the run's residuals went through,
 and ranks the pairs by their distance to each target: the run's median excess
 kurtosis and median autocorrelation of squared returns, read from its
 `measure_factor_structure.py` JSON. Synthetic only; logged to the ledger
@@ -15,7 +15,6 @@ kurtosis and median autocorrelation of squared returns, read from its
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import itertools
 import json
 from concurrent.futures import ProcessPoolExecutor
@@ -26,16 +25,9 @@ import pandas as pd
 
 from capstone import power
 from capstone.runlog import log_run
+from capstone.structure import measure
 
 REPO = Path(__file__).resolve().parents[1]
-
-
-def _load_measure_generator():
-    path = Path(__file__).resolve().parent / "measure_generator.py"
-    spec = importlib.util.spec_from_file_location("measure_generator", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def targets(p: dict) -> dict[str, tuple[float, float]]:
@@ -55,7 +47,6 @@ def distance(kurt: float, sq_ar1: float, target: tuple[float, float]) -> float:
 def simulate(args: tuple[dict, float | None, tuple[float, float]]) -> dict:
     """One grid point's measured tails, averaged over the file's seeds."""
     p, t_df, garch = args
-    measure = _load_measure_generator().measure
     measured = []
     for seed in range(*p["seeds"]):
         spec = power.PowerSpec.from_years(

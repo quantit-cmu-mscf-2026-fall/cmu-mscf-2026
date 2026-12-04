@@ -201,10 +201,10 @@ estimated effective spread from CRSP times turnover, fixed before scoring.
   about half as much after publication (McLean & Pontiff 2016). Adding value
   beyond this set is the test of novelty.
 
-Stage 3 runs at daily frequency against the factors above. α₃ = 0.05 is
-registered for it (2026-11-28; [`validation/framework.md`](validation/framework.md),
-"Registered thresholds: frozen for every run"), not yet in force: the run
-driver still registers no stage 3. The Chen & Zimmermann
+Stage 3 runs at daily frequency against the factors above, at α₃ = 0.05
+(2026-11-28; [`validation/framework.md`](validation/framework.md),
+"Registered thresholds: frozen for every run"); the run driver registers it
+with the factor frame's digest. The Chen & Zimmermann
 portfolios are monthly and
 will be considered later, as a separate decision. The alpha regression itself
 (estimator, standard errors) belongs to `spanning`
