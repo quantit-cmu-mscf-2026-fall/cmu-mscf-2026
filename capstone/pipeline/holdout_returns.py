@@ -3,20 +3,15 @@
 `HoldoutReturns` is the holdout provider `pipeline.score` hands the gate. Called
 once inside the look (`holdout_authority.open_once`), it reads the shared daily
 file from the search's start to the holdout's end under the look's access, builds
-one panel over the whole span (`evaluation.holdout_panel`), so every signal on a
-holdout date has the history it had in the search, and trades each survivor's
-stored factor by its variant's spec through `evaluation.factor_outcome`, the code
-that produced the search matrix. Nothing is logged as a trial.
+one panel over the whole span (`evaluation.holdout_panel`), and trades each
+survivor's stored factor by its variant's spec through `evaluation.factor_outcome`.
+A survivor that cannot be traded there gets an all-NaN column, so it fails stage 4
+untested, and its error is recorded. Nothing is logged as a trial.
 
 Before the look, `rehearse` runs the same path on the search period alone and
-refuses unless it reproduces the saved search matrix for those variants, so a
-change in code, data or store that would make the holdout returns differ from the
-search's is caught before the look is spent. Inside the look, the search-period
-part of the panel is compared again and the largest difference is saved next to
-the returns (`REPRODUCTION_FILE`).
-
-`sources()` gives what a real protocol must freeze for this read: the shared
-data's version and the daily file's SHA-256.
+refuses unless it reproduces the saved search matrix for those variants. Inside
+the look, the search-period part of the panel is compared again; the largest
+difference and any errors are saved next to the returns (`REPRODUCTION_FILE`).
 """
 
 from __future__ import annotations
@@ -55,10 +50,12 @@ class NotReproduced(ValueError):
     """The provider's search-period returns differ from the saved search matrix."""
 
 
-def sources() -> tuple[str, dict[str, str]]:
+def sources(sync: bool = True) -> tuple[str, dict[str, str]]:
     """(source version, {daily file: SHA-256}) for a real protocol's `source_version`
-    and `sources`: what `sd.load` checks under the look's access."""
-    sd.sync()
+    and `sources`: what `sd.load` checks under the look's access. `sync=False` hashes
+    the local file as it is, which is what the look will read."""
+    if sync:
+        sd.sync()
     with (sd.cache_dir() / f"{DAILY_FILE}.parquet").open("rb") as handle:
         checksum = hashlib.file_digest(handle, "sha256").hexdigest()
     return sd.data_version(), {DAILY_FILE: checksum}
@@ -85,6 +82,7 @@ class HoldoutReturns:
     config: E2EConfig
     reader: Callable = _shared_reader
     loader: Callable | None = None
+    source_check: Callable = sources
     rehearsed: float | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
@@ -110,14 +108,19 @@ class HoldoutReturns:
             out[vid] = (node, TradingSpec(spec["hold"], spec["neutral"]))
         return out
 
-    def _returns(self, panel, ids: Sequence[str]) -> pd.DataFrame:
-        columns = {}
+    def _returns(self, panel, ids: Sequence[str]) -> tuple[pd.DataFrame, dict[str, str]]:
+        """Each variant's net returns on `panel` (all-NaN where it cannot be traded),
+        and the errors."""
+        columns, errors = {}, {}
         for vid, (node, spec) in self._variants(ids).items():
             outcome = factor_outcome(node, panel, [spec])
-            if outcome.error is not None or outcome.refused is not None:
-                raise ValueError(f"{vid} cannot be traded: {outcome.error or outcome.refused}")
-            columns[vid] = outcome.results[0][1]
-        return pd.DataFrame(columns)
+            problem = outcome.error or outcome.refused
+            if problem is not None:
+                errors[vid] = problem
+                columns[vid] = pd.Series(np.nan, index=panel.universe.index)
+            else:
+                columns[vid] = outcome.results[0][1]
+        return pd.DataFrame(columns), errors
 
     def _difference(self, returns: pd.DataFrame, ids: Sequence[str]) -> float:
         record = manifest.read_manifest(self.workdir / manifest.MANIFEST_FILE)
@@ -134,7 +137,10 @@ class HoldoutReturns:
         the saved search matrix within `TOLERANCE`. Returns the largest difference."""
         loader = self.loader or CachedRows(DAILY_FILE, COLUMNS)
         rows = sorted_rows(loader(self.config.search_start, self.config.search_end))
-        gap = self._difference(self._returns(build_panel(rows), ids), ids)
+        returns, errors = self._returns(build_panel(rows), ids)
+        if errors:
+            raise NotReproduced(f"variants that cannot be traded on the search period: {errors}")
+        gap = self._difference(returns, ids)
         if not gap <= TOLERANCE:
             raise NotReproduced(
                 f"the provider's search-period returns differ from the saved matrix by {gap}"
@@ -145,10 +151,8 @@ class HoldoutReturns:
     def __call__(self, ids, start, end, access) -> pd.DataFrame:
         last = str(pd.Timestamp(end).date())
         rows = sorted_rows(self.reader(self.config.search_start, last, access))
-        returns = self._returns(holdout_panel(rows, access=access), list(ids))
+        returns, errors = self._returns(holdout_panel(rows, access=access), list(ids))
         gap = self._difference(returns.loc[: self.config.search_end], list(ids))
-        (self.workdir / REPRODUCTION_FILE).write_text(
-            json.dumps({"search_period_max_difference": gap, "tolerance": TOLERANCE}) + "\n",
-            encoding="utf-8",
-        )
+        record = {"search_period_max_difference": gap, "tolerance": TOLERANCE, "errors": errors}
+        (self.workdir / REPRODUCTION_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
         return returns.loc[pd.Timestamp(start) : pd.Timestamp(end), list(ids)]

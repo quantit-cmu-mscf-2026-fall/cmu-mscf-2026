@@ -79,7 +79,8 @@ description.
   protocol binds the `capstone` code and library versions: prepare it on the
   code that will score, and change nothing until the look. The real-data provider is
   `pipeline.holdout_returns.HoldoutReturns` (rehearsed against the search matrix
-  before the protocol is saved). Tests: `tests/test_pipeline_holdout_returns.py`.
+  before the protocol is saved, and again before the look), in
+  `tests/test_pipeline_holdout_returns.py`.
   Tests: `tests/test_gate_holdout_protocol.py`, `tests/test_pipeline_score.py`.
 - A config with only one of `factors_digest` and `alpha3`, or a frame that
   does not match the digest, is refused.

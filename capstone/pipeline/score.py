@@ -26,6 +26,7 @@ from capstone.artifacts import canonical, digest
 from capstone.funnel import thresholds_dict
 from capstone.pipeline import e2e, manifest, stage3
 from capstone.pipeline.config import REPO, E2EConfig
+from capstone.pipeline.holdout_returns import HoldoutReturns
 from capstone.pipeline.search_identity import config_digest
 from capstone.scorecard import GateResult, write_report
 
@@ -106,6 +107,29 @@ def _check_frozen(inputs: GateInputs, config: E2EConfig) -> None:
         )
 
 
+def _check_provider(holdout, protocol, workdir: Path, config: E2EConfig, real: bool) -> None:
+    """Before the look: a real look's provider is this run's `HoldoutReturns`, and a
+    `HoldoutReturns` under a protocol reads the frozen sources and still reproduces
+    the search matrix for the protocol's candidates."""
+    is_ours = (
+        isinstance(holdout, HoldoutReturns)
+        and holdout.workdir.resolve() == workdir.resolve()
+        and config_digest(holdout.config) == config_digest(config)
+    )
+    if real and not is_ours:
+        raise holdout_authority.HoldoutSealed(
+            "a real look's provider must be this run's HoldoutReturns (pipeline.holdout_returns)"
+        )
+    if protocol is None or not isinstance(holdout, HoldoutReturns):
+        return
+    row = protocol.payload
+    if (row["source_version"], row["sources"]) != holdout.source_check(sync=False):
+        raise holdout_authority.HoldoutSealed(
+            "the data the provider would read is not the protocol's frozen sources"
+        )
+    holdout.rehearse(row["candidate_ids"])
+
+
 def _saving(holdout, path: Path):
     """`holdout`, with what it returns saved to `path` before the gate checks it."""
 
@@ -137,7 +161,8 @@ def prepare_holdout(
     each file the holdout read will use to its SHA-256. The manifest's envelope check
     is cited as the calibration evidence. `provider` (a `holdout_returns.HoldoutReturns`)
     is rehearsed on the search period first: it must reproduce the saved search matrix
-    for the survivors. For a real look, refuses a run not registered under its config's
+    for the survivors, and `source_version` and `sources` must be what it will read
+    (`provider.source_check()`). For a real look, refuses a run not registered under its config's
     frozen registration, one whose frozen file has changed, and no provider."""
     inputs = gate_inputs(workdir, config)
     _check_frozen(inputs, config)
@@ -152,6 +177,10 @@ def prepare_holdout(
     if not survivors:
         return None
     if provider is not None:
+        if (source_version, sources) != provider.source_check():
+            raise holdout_authority.HoldoutSealed(
+                "the protocol's source version and sources are not what the provider will read"
+            )
         provider.rehearse(list(survivors))
     if (dataset == holdout_authority.REAL_DATASET) != gate.reaches_real_holdout(registered):
         raise holdout_authority.HoldoutSealed(
@@ -207,12 +236,17 @@ def score(
     """Run the registered gate once under the saved protocol and write its report;
     returns the result. The holdout returns are saved to `HOLDOUT_RETURNS_FILE` as
     soon as the provider gives them. Refuses, before anything is opened, survivors
-    without a saved protocol (`prepare_holdout` first), an edited protocol file, and
-    what `prepare_holdout` refuses for a real look."""
+    without a saved protocol (`prepare_holdout` first), an edited protocol file, what
+    `prepare_holdout` refuses for a real look, a real look's provider that is not this
+    run's `HoldoutReturns`, and a `HoldoutReturns` whose data is not the protocol's
+    frozen sources or that no longer reproduces the search matrix."""
     workdir = Path(workdir)
     inputs = gate_inputs(workdir, config)
     _check_frozen(inputs, config)
     protocol = _saved_protocol(workdir)
+    _check_provider(
+        holdout, protocol, workdir, config, gate.reaches_real_holdout(inputs.registered)
+    )
     if protocol is None and gate.stage3_survivors(
         inputs.registered, inputs.returns, inputs.family, factors=inputs.factors
     ):

@@ -18,11 +18,10 @@ validation stack), one column per `factor_id`.
   previous day's cap. Optionally the
   annual accounting fields too (`capstone.factors.fundamentals`), each value
   visible only from its `sd.available_from` date.
-- **Holdout guard**: the discovery period ends `DISCOVERY_END`; nothing after
-  it is loaded, and a panel holding a later date is refused. The one exception
-  is `holdout_panel`, built only under the active holdout look's access
-  (`holdout_authority.open_once`); `evaluate_factors` refuses it, so it is
-  never scored or logged as a search.
+- **Holdout guard**: the discovery period ends `DISCOVERY_END`; `build_panel`
+  refuses a later date, and `evaluate_factors` refuses a panel holding one. A
+  later date is built only by `holdout_panel`, under the active look's access
+  (`holdout_authority.open_once`); `evaluate_factors` refuses that panel too.
 - **Factor to returns** (`factor_returns`): the factor's value on universe
   stocks, traded by the project's one backtest (`backtest.backtest_frame`)
   as dollar-neutral weights with gross exposure 1; a weight set at day t's
@@ -53,7 +52,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, get_args
 
 import numpy as np
@@ -117,6 +116,7 @@ class Panel:
     # CRSP's cumulative factors behind the nominal level fields (`point_in_time`).
     # None: the levels are already on one basis (synthetic panels), evaluated as is.
     split_factors: SplitFactors | None = field(default=None, repr=False, compare=False)
+    holdout: bool = False  # built by `holdout_panel`: never scored as a search
 
 
 def panel_period(panel: Panel) -> list[str]:
@@ -135,7 +135,10 @@ def _check_dates(dates: pd.Index) -> None:
 
 
 def require_discovery(panel: Panel) -> None:
-    """Raise `HoldoutError` if `panel` holds a date after `DISCOVERY_END`."""
+    """Raise `HoldoutError` for a holdout panel or one holding a date after
+    `DISCOVERY_END`."""
+    if panel.holdout:
+        raise HoldoutError("a holdout panel is never scored as a search")
     _check_dates(pd.Index(panel.universe.index))
 
 
@@ -157,9 +160,12 @@ def build_panel(
 def holdout_panel(daily: pd.DataFrame, data_version: str = "", *, access) -> Panel:
     """`build_panel` over rows reaching past `DISCOVERY_END`, for the holdout's one
     look: `access` must be the active look's (`holdout_authority.validate_access`),
-    and no row may pass the look's frozen end."""
-    holdout_authority.validate_access(access, end=str(pd.Timestamp(daily["date"].max()).date()))
-    return _panel(daily, data_version, None)
+    the real dataset's when a row is past `DISCOVERY_END`, and no row may pass the
+    look's frozen end. The panel is marked `holdout`, so `require_discovery` refuses it."""
+    last = pd.Timestamp(daily["date"].max())
+    real = holdout_authority.REAL_DATASET if last > pd.Timestamp(DISCOVERY_END) else None
+    holdout_authority.validate_access(access, dataset=real, end=str(last.date()))
+    return replace(_panel(daily, data_version, None), holdout=True)
 
 
 def _panel(daily: pd.DataFrame, data_version: str, fundamentals: pd.DataFrame | None) -> Panel:
