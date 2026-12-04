@@ -78,8 +78,8 @@ factors generated in the test, so the tests don't download anything.
 The design notes and tests above are the team contract. The choices below
 fill gaps the contract leaves open; they were agreed for the first
 `spanning` PR and bind only `spanning`. No threshold is set here: α₃ is
-registered when stage 3 is calibrated (`framework.md`), and stage 3 stays
-unmeasured in the funnel and the gate until that is done.
+registered in `framework.md` (0.05, calibrated 2026-11-28), and the gate
+measures stage 3 when its config registers the factor frame and α₃.
 
 ```python
 factor_alpha(returns, factors, *, returns_are_excess: bool, lags: int | None = None) -> pd.DataFrame
