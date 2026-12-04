@@ -72,6 +72,13 @@ description.
   caller supplies both. A blank authorizer, a failed input check, too few
   ledger trials or a failed stage 1-3 raise before the look, so none of them
   spends it; once the look is logged the config cannot be run again.
+- A holdout that reaches 2021 on non-synthetic data opens only under an
+  authorized `holdout_authority` protocol naming exactly the stage-3 survivors
+  (`gate.stage3_survivors`); the provider then gets the look's access as a
+  fourth argument. `pipeline.score` prepares the protocol and runs the gate. A
+  protocol binds the `capstone` code and library versions: prepare it on the
+  code that will score, and change nothing until the look.
+  Tests: `tests/test_gate_holdout_protocol.py`, `tests/test_pipeline_score.py`.
 - A config with only one of `factors_digest` and `alpha3`, or a frame that
   does not match the digest, is refused.
 - Real data cannot search the holdout: unless `data_version` is "synthetic",
