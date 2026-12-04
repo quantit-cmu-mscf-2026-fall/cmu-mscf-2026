@@ -201,3 +201,31 @@ def test_a_frozen_file_changed_after_registration_is_refused(tmp_path, panel, le
     with pytest.raises(authority.HoldoutSealed, match="changed since"):
         score.score(workdir, config, holdout=Provider(), authorizer="owner")
     assert gate_looks() == []
+
+
+def test_a_real_look_needs_a_rehearsed_provider(tmp_path, panel, ledger, monkeypatch):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    config, found, workdir = _registered(tmp_path, panel, **REAL)
+    _register(config, found, workdir)
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    with pytest.raises(authority.HoldoutSealed, match="rehearsed first"):
+        score.prepare_holdout(
+            workdir, config, dataset=authority.REAL_DATASET, source_version="v1", sources=SOURCES
+        )
+    assert not (workdir / score.PROTOCOL_FILE).exists()
+
+
+def test_a_real_looks_provider_must_be_this_runs_holdout_returns(
+    tmp_path, panel, ledger, monkeypatch
+):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    config, found, workdir = _registered(tmp_path, panel, **REAL)
+    _register(config, found, workdir)
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    with pytest.raises(authority.HoldoutSealed, match="this run's HoldoutReturns"):
+        score.score(workdir, config, holdout=Provider(), authorizer="owner")
+    assert gate_looks() == []
