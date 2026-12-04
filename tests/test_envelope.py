@@ -13,7 +13,11 @@ from capstone.funnel import Thresholds
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 FROZEN = SCRIPTS / "gate_frozen.json"
-RUNS = ["factor_structure_crsp_v1.json", "factor_structure_crsp_v3_50p_pre377.json"]
+RUNS = [
+    "factor_structure_crsp_v1.json",
+    "factor_structure_crsp_v3_50p.json",
+    "factor_structure_crsp_v3_50p_pre377.json",
+]
 
 
 def structure(name: str) -> dict:

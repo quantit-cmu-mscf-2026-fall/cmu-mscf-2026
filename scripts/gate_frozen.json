@@ -5,7 +5,9 @@
     "scripts/calibrate_stage3_envelope.json",
     "scripts/calibrate_stage3_envelope_confirm.json"
   ],
-  "decision_rule": {"rule": "funnel"},
+  "decision_rule": {
+    "rule": "funnel"
+  },
   "thresholds": {
     "q1": 0.2,
     "stage1": "bootstrap",
@@ -19,14 +21,27 @@
   "min_holdout_coverage": 0.5,
   "min_n_boot": 1999,
   "envelope": {
-    "families": [15, 92],
-    "variants_per_family": [6, 300],
-    "within_family_corr": [0.4476, 0.8],
-    "max_across_family_corr": 0.042,
-    "max_ar1_median": 0.15,
-    "max_excess_kurtosis_median": 10.2,
-    "max_squared_ar1_median": 0.27,
-    "r2_median": [0.296, 0.72],
+    "families": [
+      15,
+      92
+    ],
+    "variants_per_family": [
+      6,
+      300
+    ],
+    "within_family_corr": [
+      0.3364,
+      0.7879
+    ],
+    "max_across_family_corr": 0.0489,
+    "max_ar1_median": 0.1505,
+    "max_excess_kurtosis_median": 18.7512,
+    "max_squared_ar1_median": 0.271,
+    "r2_median": [
+      0.2284,
+      0.6759
+    ],
     "max_idle_share_median": 0.0
-  }
+  },
+  "envelope_from": "scripts/envelope_bounds.py on scripts/calibrate_stage3_envelope.json and scripts/calibrate_stage3_verify.json, 5 simulated worlds per cell, bounds rounded outward (ledger: generator-envelope, 2026-12-03)"
 }
