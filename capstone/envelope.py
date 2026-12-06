@@ -23,7 +23,18 @@ from capstone import gate
 from capstone.funnel import Thresholds
 from capstone.structure import factor_structure
 
-__all__ = ["Envelope", "FrozenGate", "OutsideEnvelope", "check", "load_frozen"]
+__all__ = [
+    "FROZEN_SHA256",
+    "Envelope",
+    "FrozenGate",
+    "OutsideEnvelope",
+    "check",
+    "load_frozen",
+]
+
+FROZEN_SHA256 = "fe61c13dd3f3f2296431ef2b055057456414f53e82c10664ce44b41d9188a460"
+"""sha256 of `scripts/gate_frozen.json` as registered: a real look is scored only
+under a frozen file with these bytes, so changing the file means changing this too."""
 
 
 class OutsideEnvelope(ValueError):

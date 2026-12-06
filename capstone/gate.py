@@ -81,18 +81,19 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
+import inspect
 import json
 import math
 import numbers
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from capstone import funnel, grading, runlog, spanning
+from capstone import funnel, grading, holdout_authority, runlog, spanning
 from capstone.data import FF5_MOMENTUM_REGRESSORS
 from capstone.evaluate import average_correlation, bh_adjusted
 from capstone.funnel import Thresholds, thresholds_dict
@@ -144,10 +145,11 @@ DEFAULT_MIN_HOLDOUT_COVERAGE = 0.5
 TRADING_DAYS = 252
 
 
-# Stage 4's source of holdout returns: (variant ids, holdout_start, holdout_end)
-# -> dates x those variants, on holdout dates only. The gate ships no provider:
+# Stage 4's source of holdout returns: (variant ids, holdout_start, holdout_end),
+# plus the look's access under a protocol (`run_gate`), -> dates x those variants,
+# on holdout dates only. The gate ships no provider:
 # the caller supplies one, and it is called only after the look is logged.
-HoldoutProvider = Callable[[Sequence[str], pd.Timestamp, pd.Timestamp], pd.DataFrame]
+HoldoutProvider = Callable[..., pd.DataFrame]
 
 
 class GateNotRegistered(RuntimeError):
@@ -592,6 +594,128 @@ def _stage3_family_pvalues(
     return adjusted.reindex(raw.index).fillna(1.0), fit
 
 
+@dataclasses.dataclass(frozen=True)
+class _Screened:
+    registration: list
+    labels: pd.Series
+    stats: pd.DataFrame
+    stages: pd.DataFrame
+    s3: pd.DataFrame | None
+    loadings: pd.DataFrame
+    n_trials: int
+
+
+def _screen(config: GateConfig, returns: pd.DataFrame, family: pd.Series, factors) -> _Screened:
+    decision_rule = config.decision_rule
+    if decision_rule.rule == "baseline" and config.thresholds.stage1 != "bootstrap":
+        raise ValueError(
+            "the baseline decides on the bootstrap family p-values: register stage1='bootstrap' "
+            f"(this config has {config.thresholds.stage1!r})"
+        )
+    h = config.config_hash
+    registration = _entries_for(REGISTRATION_NAME, h)
+    if not registration:
+        raise GateNotRegistered(f"gate config {h[:12]} is not registered; call register first")
+    labels = _checked_search(returns, family, config)
+    measured = _checked_stage3(config, factors, returns)
+    th = config.thresholds
+    n_trials = _trial_count(config.trial_scope)
+    if n_trials < returns.shape[1]:
+        raise ValueError(
+            f"the ledger has {n_trials} trials in scope but {returns.shape[1]} variants were "
+            "scored: log every trial before gating"
+        )
+    stats = funnel.family_statistics(
+        returns,
+        labels,
+        search_end=config.search_end,
+        n_boot=config.n_boot,
+        seed=config.seed,
+        q=th.q1,
+    )["reuse"]
+    stages = funnel.screen(stats, th)
+    s3 = None
+    loadings = pd.DataFrame()
+    if measured:
+        s3, loadings = _stage3(returns, labels, stats["best"], stages["stage2"], factors, th.alpha3)
+        stages["stage3"] = stages["stage2"] & s3.pop("s3_pass")
+    return _Screened(registration, labels, stats, stages, s3, loadings, n_trials)
+
+
+def stage3_survivors(
+    config: GateConfig,
+    returns: pd.DataFrame,
+    family: pd.Series,
+    *,
+    factors: pd.DataFrame | None = None,
+) -> tuple[str, ...]:
+    """The chosen variants that would reach stage 4, sorted: what a holdout
+    protocol must name before `run_gate` may open the holdout. Opens and logs
+    nothing; raises as `run_gate` does for an unregistered config, bad inputs or
+    too few ledger trials."""
+    screened = _screen(config, returns, family, factors)
+    chosen = screened.stats["best"].where(screened.stages["stage3"])
+    return tuple(sorted(str(b) for b in chosen.dropna()))
+
+
+def reaches_real_holdout(config: GateConfig) -> bool:
+    """True when a look under `config` would open the real holdout: its data is
+    not "synthetic" and its holdout reaches `HOLDOUT_OPENS`. Such a look needs an
+    authorized protocol of `holdout_authority.REAL_DATASET`; any other look must
+    not use one."""
+    return (
+        config.data_version != SYNTHETIC_DATA_VERSION
+        and pd.Timestamp(config.holdout_end).date() >= HOLDOUT_OPENS
+    )
+
+
+def _check_protocol(config: GateConfig, protocol, ids: tuple, synthetic_root, holdout) -> None:
+    real = reaches_real_holdout(config)
+    if not ids:
+        return
+    if protocol is None:
+        if real:
+            raise holdout_authority.HoldoutSealed(
+                "a real-data gate opens the holdout only under an authorized protocol "
+                "(holdout_authority); none was given"
+            )
+        _check_provider(holdout, 3)
+        return
+    row = protocol.payload
+    if (row["dataset"] == holdout_authority.REAL_DATASET) != real:
+        raise holdout_authority.HoldoutSealed(
+            f"the protocol's dataset {row['dataset']!r} does not match this config: the real "
+            "dataset's protocol is for, and only for, a non-synthetic look at 2021 onwards"
+        )
+    if real and holdout_authority.real_look_spent():
+        raise holdout_authority.HoldoutSpent("the ledger already holds the real holdout's one look")
+    _check_provider(holdout, 4)
+    holdout_authority.require_authorized(
+        protocol,
+        config_hash=config.config_hash,
+        generator_id=config.generator,
+        synthetic_root=synthetic_root,
+    )
+    if row["period"] != [config.holdout_start, config.holdout_end]:
+        raise holdout_authority.HoldoutSealed(
+            f"the protocol's period {row['period']} is not the registered holdout "
+            f"[{config.holdout_start}, {config.holdout_end}]"
+        )
+    if sorted(str(b) for b in ids) != row["candidate_ids"]:
+        raise holdout_authority.HoldoutSealed(
+            "the stage-3 survivors are not the protocol's candidates; nothing was opened"
+        )
+
+
+def _check_provider(holdout, n_args: int) -> None:
+    try:
+        inspect.signature(holdout).bind(*range(n_args))
+    except TypeError as exc:
+        raise TypeError(
+            f"the holdout provider must take {n_args} arguments here ({exc}); nothing was opened"
+        ) from exc
+
+
 def run_gate(
     config: GateConfig,
     returns: pd.DataFrame,
@@ -600,6 +724,8 @@ def run_gate(
     holdout: HoldoutProvider,
     authorizer: str,
     factors: pd.DataFrame | None = None,
+    protocol: holdout_authority.FinalHoldoutProtocol | None = None,
+    synthetic_root: str | Path | None = None,
 ) -> GateResult:
     """Run the registered gate once.
 
@@ -619,6 +745,16 @@ def run_gate(
             registers `factors_digest` and `thresholds.alpha3`. Its digest
             (`factors_frame_digest`) must be the registered one, and it must
             hold a complete row on every date of `returns`.
+        protocol: the holdout's frozen protocol (`holdout_authority`),
+            authorized by a person, naming exactly the stage-3 survivors'
+            chosen variants (`stage3_survivors`) over the registered holdout.
+            Required whenever a survivor reaches stage 4 of a config whose
+            `data_version` is not "synthetic" and whose holdout reaches
+            `HOLDOUT_OPENS`; such a protocol must be the real dataset's. With
+            it, the holdout is opened through `holdout_authority.open_once`,
+            which spends the dataset's
+            one look, and the provider is called with the look's access as a
+            fourth argument. `synthetic_root` is a synthetic protocol's store.
         (The config's `decision_rule` decides `accepted`: the baseline is BH
         on the stage-1 bootstrap p-values at its q; the funnel is every
         stage passing. The other is reported (`funnel_pass`, the stage
@@ -635,46 +771,26 @@ def run_gate(
         GateNotRegistered: no registration entry has this config's hash.
         HoldoutAlreadyOpened: the holdout was looked at under this hash.
         LookupError: from `runlog.trial_count`, when the scope matches nothing.
+        holdout_authority.HoldoutSealed: a protocol that is missing on real
+            data, unauthorized, for another config, dataset or period, or
+            naming other candidates; raised before the look is logged.
+        holdout_authority.HoldoutSpent: the dataset's look was already spent.
     """
     authorizer = _checked_authorizer(authorizer)
     decision_rule = config.decision_rule
-    if decision_rule.rule == "baseline" and config.thresholds.stage1 != "bootstrap":
-        raise ValueError(
-            "the baseline decides on the bootstrap family p-values: register stage1='bootstrap' "
-            f"(this config has {config.thresholds.stage1!r})"
-        )
     h = config.config_hash
-    registration = _entries_for(REGISTRATION_NAME, h)
-    if not registration:
-        raise GateNotRegistered(f"gate config {h[:12]} is not registered; call register first")
     if _entries_for(LOOK_NAME, h):
         raise HoldoutAlreadyOpened(f"the holdout was already opened under gate config {h[:12]}")
-    labels = _checked_search(returns, family, config)
-    measured = _checked_stage3(config, factors, returns)
+    screened = _screen(config, returns, family, factors)
+    registration, labels, stats = screened.registration, screened.labels, screened.stats
+    stages, s3, loadings, n_trials = (
+        screened.stages,
+        screened.s3,
+        screened.loadings,
+        screened.n_trials,
+    )
     th = config.thresholds
-    n_trials = _trial_count(config.trial_scope)
-    if n_trials < returns.shape[1]:
-        raise ValueError(
-            f"the ledger has {n_trials} trials in scope but {returns.shape[1]} variants were "
-            "scored: log every trial before gating"
-        )
-
-    # Stages 1-3: the search period, which is all `returns` holds.
     search = returns
-    stats = funnel.family_statistics(
-        search,
-        labels,
-        search_end=config.search_end,
-        n_boot=config.n_boot,
-        seed=config.seed,
-        q=th.q1,
-    )["reuse"]
-    stages = funnel.screen(stats, th)
-    s3 = None
-    loadings = pd.DataFrame()
-    if measured:
-        s3, loadings = _stage3(search, labels, stats["best"], stages["stage2"], factors, th.alpha3)
-        stages["stage3"] = stages["stage2"] & s3.pop("s3_pass")
     p1 = funnel.stage1_pvalues(stats, th.stage1)
     avg_corr = average_correlation(search) if search.shape[1] > 1 else float("nan")
     # Graded scores and batch diagnostics read only the search period, so they
@@ -685,6 +801,7 @@ def run_gate(
     # The look: logged before the provider is asked for anything.
     chosen = stats["best"].where(stages["stage3"])
     ids = tuple(chosen.dropna())
+    _check_protocol(config, protocol, ids, synthetic_root, holdout)
     runlog.log_run(
         LOOK_NAME,
         params={
@@ -694,6 +811,7 @@ def run_gate(
             "authorizer": authorizer,
             "decision_rule": dataclasses.asdict(decision_rule),
             "candidates": [str(b) for b in ids],
+            "holdout_protocol": None if protocol is None else protocol.id,
         },
         seed=config.seed,
         tags=[GATE_TAG, SYNTHETIC_TAG],
@@ -701,7 +819,18 @@ def run_gate(
     )
     if ids:
         start, end = pd.Timestamp(config.holdout_start), pd.Timestamp(config.holdout_end)
-        ho_returns = _checked_holdout(holdout(ids, start, end), ids, config)
+        if protocol is None:
+            frame = holdout(ids, start, end)
+        else:
+            with holdout_authority.open_once(
+                protocol,
+                candidates=[str(b) for b in ids],
+                start=config.holdout_start,
+                end=config.holdout_end,
+                synthetic_root=synthetic_root,
+            ) as access:
+                frame = holdout(ids, start, end, access)
+        ho_returns = _checked_holdout(frame, ids, config)
     else:
         ho_returns = pd.DataFrame(index=pd.DatetimeIndex([]))
     # Every stage-3 survivor reaches stage 4. One whose chosen variant has too
