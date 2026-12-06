@@ -13,7 +13,9 @@ Refusals, in order, all before any model call:
    and `evaluation.build_panel` computes them from the rows it is given, so a
    placebo search is refused until the panel can take pre-resolved ones;
 2. a `search_end` after `DISCOVERY_END`;
-3. `e2e.check_thresholds` (bare default thresholds on real data);
+3. `e2e.check_thresholds` (bare default thresholds on real data), then
+   `e2e.frozen_registration` (a real-data run off its frozen registration, or
+   `alpha3` without a stage-3 frame);
 4. a workdir that already holds a search (`manifest.json` or `factors.db`);
 5. rows that are empty, outside [`search_start`, `search_end`], or undated.
 
@@ -101,6 +103,7 @@ def run_search(
         raise HoldoutError(f"search_end {config.search_end} is after {DISCOVERY_END}")
     require_discovery_query(config.search_end)
     e2e.check_thresholds(config, allow_default_thresholds=allow_default_thresholds)
+    e2e.frozen_registration(config)
     workdir = Path(workdir)
     refuse_existing(workdir)
 

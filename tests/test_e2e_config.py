@@ -56,11 +56,14 @@ def test_the_real_data_config_loads_the_pinned_model_and_the_bootstrap_stage_1()
 
 def test_the_real_data_config_states_the_registered_thresholds_and_generator():
     from capstone import gate
+    from capstone.envelope import load_frozen
     from capstone.funnel import thresholds_dict
 
     registered = gate.load_registered(REPO / "scripts" / "gate_crsp_v1.json")
     config = load_config(CRSP)
-    assert thresholds_dict(config.thresholds) == thresholds_dict(registered.thresholds)
+    frozen = load_frozen(REPO / config.envelope)
+    assert config.envelope == "scripts/gate_frozen.json"
+    assert thresholds_dict(config.thresholds) == thresholds_dict(frozen.thresholds)
     assert config.generator == registered.generator
     assert config.generator == "/".join(
         ["factor-trees", config.factors.model, config.factors.prompt_version]

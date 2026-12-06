@@ -140,6 +140,10 @@ class E2EConfig:
     # not registered values). Runtime only, never in the digest; a real-data run on
     # "code-defaults" is refused at registration (`e2e.check_thresholds`).
     thresholds_source: str = "config"
+    # `[gate] envelope`: the frozen registration (`capstone.envelope`) a real-data run
+    # is checked against at registration, relative to the repository root. Enters the
+    # digest only when set.
+    envelope: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.regime_operators, bool):
@@ -217,7 +221,7 @@ _SECTIONS = {
         "max_children_per_family",
     },
     "evaluation": {"holds", "neutral"},
-    "gate": {"generator", "n_boot", "thresholds"},
+    "gate": {"generator", "n_boot", "thresholds", "envelope"},
     "trading": {"gross", "min_trade"},
     "incubation": {f.name for f in fields(IncubationSettings)},
     "stage3": {f.name for f in fields(Stage3Settings)},
@@ -277,4 +281,5 @@ def load_config(path: str | Path | None = None) -> E2EConfig:
         min_trade=float(trading["min_trade"]),
         incubation=IncubationSettings(**values.get("incubation", {})),
         stage3=Stage3Settings(**values.get("stage3", {})),
+        envelope=gate_values.get("envelope"),
     )

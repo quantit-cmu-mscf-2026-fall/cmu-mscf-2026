@@ -60,21 +60,21 @@ generator = "factor-trees/claude-opus-5/v7/agent-deepen"
 # A floor: the driver raises it to the family count's need (>= 20 x families,
 # n_boot + 1 rounded up to a multiple of 500).
 n_boot = 1999
-# The registered thresholds: stage 1 is the bootstrap family maximum, then BH
-# across families; stage 4 is BH at q4 = 0.50 over the survivors.
+# The frozen registration (docs/validation/framework.md, "Registered thresholds:
+# frozen for every run").
+envelope = "scripts/gate_frozen.json"
 [gate.thresholds]
-q1 = 0.1
+q1 = 0.2
 stage1 = "bootstrap"
 alpha2 = 1.0
 final = "bh"
 d4 = 0.95
 q4 = 0.5
 final_trials = "survivors"
+alpha3 = 0.05
 
 # Fama-French 5 + momentum (capstone.data.load_ff5_momentum; downloaded once
-# and cached), cut to the search period.
-# The gate measures stage 3 only when its config registers this frame's digest
-# and thresholds.alpha3 (capstone.gate); otherwise stage 3 passes through.
+# and cached) on the search dates (capstone.pipeline.stage3.factor_frame).
 [stage3]
 factors = "ff5_momentum"
 seed = 0
