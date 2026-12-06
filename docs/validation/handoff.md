@@ -60,8 +60,8 @@ Other validation work is implemented in open PRs, rather than available on
 (#75). The proposed framework and its implementations form the stack
 **#50 -> #51 -> #67**: framework docs, search-adjusted FDR, then bootstrap
 family p-values and the calibration harness (#68 merged into #67). Their
-methods and thresholds are still under review; no funnel threshold values
-are registered. Check each PR's current base before building on that stack.
+methods are merged; the thresholds are registered in
+[`framework.md`](framework.md), "Registered thresholds". Check each PR's current base before building on that stack.
 
 **Which branch to start from:**
 

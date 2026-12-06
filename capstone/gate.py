@@ -181,7 +181,8 @@ class GateConfig:
     ISO dates, so equal dates hash equally. `data_version` is recorded with
     the registration, as every ledger entry records its data (`CLAUDE.md`).
     `generator` names what produced the candidates (agent, model, prompt
-    set): thresholds belong to a generator. `factors_digest` is the SHA-256
+    set), so a registration says which generator its thresholds judge.
+    `factors_digest` is the SHA-256
     hex digest of stage 3's factor frame, or None for no stage-3 test.
 
     Unless `data_version` is "synthetic", `search_end` must be before
@@ -559,6 +560,19 @@ def _stage3(
     with `s3_pass`, and the loadings.
     """
     names = best[tested]
+    p, fit = _stage3_family_pvalues(search, labels, names, factors)
+    cols = pd.DataFrame(index=best.index, columns=["s3_stat", "s3_alpha", "s3_t"], dtype=float)
+    cols.loc[names.index, "s3_stat"] = bh_adjusted(p)
+    cols.loc[names.index, "s3_alpha"] = fit["alpha"] * TRADING_DAYS
+    cols.loc[names.index, "s3_t"] = fit["tstat"]
+    cols["s3_pass"] = (cols["s3_stat"] <= alpha3).fillna(False).astype(bool)
+    loadings = fit[spanning.BETA_COLUMNS].set_axis(FF5_MOMENTUM_REGRESSORS, axis=1)
+    return cols, loadings
+
+
+def _stage3_family_pvalues(
+    search: pd.DataFrame, labels: pd.Series, names: pd.Series, factors: pd.DataFrame
+) -> tuple[pd.Series, pd.DataFrame]:
     fit = spanning.factor_alpha(search[list(names)], factors, returns_are_excess=True)
     fit.index = names.index
     raw = fit["pvalue_greater"]
@@ -575,14 +589,7 @@ def _stage3(
     adjusted = search_adjusted_pvalue(
         usable, pd.Series(ks)[usable.index], rho=pd.Series(rhos)[usable.index]
     )
-    p = adjusted.reindex(raw.index).fillna(1.0)
-    cols = pd.DataFrame(index=best.index, columns=["s3_stat", "s3_alpha", "s3_t"], dtype=float)
-    cols.loc[names.index, "s3_stat"] = bh_adjusted(p)
-    cols.loc[names.index, "s3_alpha"] = fit["alpha"] * TRADING_DAYS
-    cols.loc[names.index, "s3_t"] = fit["tstat"]
-    cols["s3_pass"] = (cols["s3_stat"] <= alpha3).fillna(False).astype(bool)
-    loadings = fit[spanning.BETA_COLUMNS].set_axis(FF5_MOMENTUM_REGRESSORS, axis=1)
-    return cols, loadings
+    return adjusted.reindex(raw.index).fillna(1.0), fit
 
 
 def run_gate(
