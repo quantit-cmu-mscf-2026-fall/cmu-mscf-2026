@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 
@@ -201,3 +202,36 @@ def test_a_frozen_file_changed_after_registration_is_refused(tmp_path, panel, le
     with pytest.raises(authority.HoldoutSealed, match="changed since"):
         score.score(workdir, config, holdout=Provider(), authorizer="owner")
     assert gate_looks() == []
+
+
+def test_the_committed_frozen_file_has_the_pinned_digest():
+    data = (REPO / "scripts" / "gate_frozen.json").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == envelope.FROZEN_SHA256
+
+
+def test_a_real_look_under_a_frozen_file_other_than_the_committed_one_is_refused(
+    tmp_path, panel, ledger, monkeypatch
+):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    own = json.loads((REPO / "scripts" / "gate_frozen.json").read_text(encoding="utf-8"))
+    own["envelope"]["max_ar1_median"] = 0.99
+    frozen_file = tmp_path / "frozen.json"
+    frozen_file.write_text(json.dumps(own), encoding="utf-8")
+    config, found, workdir = _registered(tmp_path, panel, **REAL | {"envelope": str(frozen_file)})
+    _register(config, found, workdir)
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    with pytest.raises(authority.HoldoutSealed, match="not the committed frozen registration"):
+        prepare(config, workdir)
+    with pytest.raises(authority.HoldoutSealed, match="not the committed frozen registration"):
+        score.score(workdir, config, holdout=Provider(), authorizer="owner")
+    assert gate_looks() == []
+
+
+def test_holdout_returns_that_are_not_a_frame_are_still_saved(tmp_path):
+    path = tmp_path / score.HOLDOUT_RETURNS_FILE
+    provider = score._saving(lambda *args: {"a": pd.Series([0.01, -0.02])}, path)
+    returned = provider(["a"], "2021-01-04", "2021-01-05", None)
+    assert isinstance(returned, pd.DataFrame)
+    assert list(pd.read_parquet(path).columns) == ["a"]
