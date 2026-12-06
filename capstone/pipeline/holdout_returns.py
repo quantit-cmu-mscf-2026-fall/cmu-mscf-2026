@@ -11,7 +11,8 @@ untested, and its error is recorded. Nothing is logged as a trial.
 Before the look, `rehearse` runs the same path on the search period alone and
 refuses unless it reproduces the saved search matrix for those variants. Inside
 the look, the search-period part of the panel is compared again; the largest
-difference and any errors are saved next to the returns (`REPRODUCTION_FILE`).
+difference and any errors are saved next to the returns, after them
+(`REPRODUCTION_FILE`).
 """
 
 from __future__ import annotations
@@ -38,7 +39,6 @@ from capstone.factors.evaluation import (
 from capstone.pipeline import manifest
 from capstone.pipeline.config import E2EConfig
 from capstone.pipeline.rows import sorted_rows
-from capstone.pipeline.search_cache import CachedRows
 
 __all__ = ["REPRODUCTION_FILE", "TOLERANCE", "HoldoutReturns", "NotReproduced", "sources"]
 
@@ -61,6 +61,10 @@ def sources(sync: bool = True) -> tuple[str, dict[str, str]]:
     return sd.data_version(), {DAILY_FILE: checksum}
 
 
+def _search_rows(start, end) -> pd.DataFrame:
+    return sd.load(DAILY_FILE, columns=COLUMNS, start=start, end=end, auto_sync=False)
+
+
 def _shared_reader(start, end, access) -> pd.DataFrame:
     return sd.load(
         DAILY_FILE,
@@ -76,7 +80,8 @@ def _shared_reader(start, end, access) -> pd.DataFrame:
 class HoldoutReturns:
     """The provider for the search registered in `workdir`, run with `config`.
     `reader(start, end, access)` and `loader(start, end)` default to the shared
-    daily file (under the look's access) and the search's own cached rows."""
+    daily file (under the look's access) and the local copy of it as it is, never
+    synced, so the rehearsal reads what the look will."""
 
     workdir: Path
     config: E2EConfig
@@ -84,6 +89,7 @@ class HoldoutReturns:
     loader: Callable | None = None
     source_check: Callable = sources
     rehearsed: float | None = field(default=None, init=False)
+    reproduction: dict | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         self.workdir = Path(self.workdir)
@@ -113,8 +119,11 @@ class HoldoutReturns:
         and the errors."""
         columns, errors = {}, {}
         for vid, (node, spec) in self._variants(ids).items():
-            outcome = factor_outcome(node, panel, [spec])
-            problem = outcome.error or outcome.refused
+            try:
+                outcome = factor_outcome(node, panel, [spec])
+                problem = outcome.error or outcome.refused
+            except Exception as exc:
+                problem = f"{type(exc).__name__}: {exc}"
             if problem is not None:
                 errors[vid] = problem
                 columns[vid] = pd.Series(np.nan, index=panel.universe.index)
@@ -134,8 +143,13 @@ class HoldoutReturns:
 
     def rehearse(self, ids: Sequence[str]) -> float:
         """The search-period path for `ids`; raises `NotReproduced` unless it matches
-        the saved search matrix within `TOLERANCE`. Returns the largest difference."""
-        loader = self.loader or CachedRows(DAILY_FILE, COLUMNS)
+        the saved search matrix within `TOLERANCE`, or if any uses a regime operator
+        (regimes refuse holdout dates, so it would fail only inside the look). Returns
+        the largest difference."""
+        regimes = [vid for vid, (node, _) in self._variants(ids).items() if tree.uses_regime(node)]
+        if regimes:
+            raise NotReproduced(f"regime operators have no holdout path: {regimes}")
+        loader = self.loader or _search_rows
         rows = sorted_rows(loader(self.config.search_start, self.config.search_end))
         returns, errors = self._returns(build_panel(rows), ids)
         if errors:
@@ -148,11 +162,19 @@ class HoldoutReturns:
         self.rehearsed = gap
         return gap
 
+    def write_reproduction(self) -> None:
+        """Save the last look's search-period comparison and errors (`REPRODUCTION_FILE`)."""
+        text = json.dumps(self.reproduction) + "\n"
+        (self.workdir / REPRODUCTION_FILE).write_text(text, encoding="utf-8")
+
     def __call__(self, ids, start, end, access) -> pd.DataFrame:
         last = str(pd.Timestamp(end).date())
         rows = sorted_rows(self.reader(self.config.search_start, last, access))
         returns, errors = self._returns(holdout_panel(rows, access=access), list(ids))
         gap = self._difference(returns.loc[: self.config.search_end], list(ids))
-        record = {"search_period_max_difference": gap, "tolerance": TOLERANCE, "errors": errors}
-        (self.workdir / REPRODUCTION_FILE).write_text(json.dumps(record) + "\n", encoding="utf-8")
+        self.reproduction = {
+            "search_period_max_difference": gap,
+            "tolerance": TOLERANCE,
+            "errors": errors,
+        }
         return returns.loc[pd.Timestamp(start) : pd.Timestamp(end), list(ids)]

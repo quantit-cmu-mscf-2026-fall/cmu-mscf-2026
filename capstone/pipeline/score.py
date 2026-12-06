@@ -24,7 +24,7 @@ import pandas as pd
 from capstone import envelope, gate, holdout_authority, intake
 from capstone.artifacts import canonical, digest
 from capstone.funnel import thresholds_dict
-from capstone.pipeline import e2e, manifest, stage3
+from capstone.pipeline import e2e, holdout_returns, manifest, stage3
 from capstone.pipeline.config import REPO, E2EConfig
 from capstone.pipeline.holdout_returns import HoldoutReturns
 from capstone.pipeline.search_identity import config_digest
@@ -119,6 +119,9 @@ def _check_provider(holdout, protocol, workdir: Path, config: E2EConfig, real: b
         isinstance(holdout, HoldoutReturns)
         and holdout.workdir.resolve() == workdir.resolve()
         and config_digest(holdout.config) == config_digest(config)
+        and holdout.reader is holdout_returns._shared_reader
+        and holdout.loader is None
+        and holdout.source_check is holdout_returns.sources
     )
     if real and not is_ours:
         raise holdout_authority.HoldoutSealed(
@@ -127,11 +130,11 @@ def _check_provider(holdout, protocol, workdir: Path, config: E2EConfig, real: b
     if protocol is None or not isinstance(holdout, HoldoutReturns):
         return
     row = protocol.payload
+    holdout.rehearse(row["candidate_ids"])
     if (row["source_version"], row["sources"]) != holdout.source_check(sync=False):
         raise holdout_authority.HoldoutSealed(
             "the data the provider would read is not the protocol's frozen sources"
         )
-    holdout.rehearse(row["candidate_ids"])
 
 
 def _saving(holdout, path: Path):
@@ -140,6 +143,8 @@ def _saving(holdout, path: Path):
     def provider(ids, start, end, access):
         frame = pd.DataFrame(holdout(ids, start, end, access))
         frame.to_parquet(path)
+        if isinstance(holdout, HoldoutReturns):
+            holdout.write_reproduction()
         return frame
 
     return provider

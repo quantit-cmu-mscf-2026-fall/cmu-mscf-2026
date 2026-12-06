@@ -241,3 +241,97 @@ def test_sources_are_the_shared_files_version_and_the_daily_files_checksum(tmp_p
     expected = ("v-test", {evaluation.DAILY_FILE: hashlib.sha256(b"daily file bytes").hexdigest()})
     assert holdout_returns.sources(sync=False) == expected and synced == []
     assert holdout_returns.sources() == expected and synced == [True]
+
+
+def test_the_default_rehearsal_reads_the_local_file_without_syncing(search, monkeypatch):
+    config, workdir = search
+    ids = prepare(config, workdir, provider(config, workdir)).payload["candidate_ids"]
+
+    def no_sync(*args, **kwargs):
+        raise AssertionError("the rehearsal synced")
+
+    def local(name, *, columns, start, end, auto_sync):
+        assert auto_sync is False
+        return rows_through(end)
+
+    monkeypatch.setattr(sd, "sync", no_sync)
+    monkeypatch.setattr(sd, "load", local)
+    gap = holdout_returns.HoldoutReturns(workdir, config).rehearse(ids)
+    assert gap <= holdout_returns.TOLERANCE
+
+
+def test_the_rehearsal_runs_before_the_sources_are_checked(search, tmp_path):
+    config, workdir = search
+    protocol = prepare(config, workdir, provider(config, workdir))
+    approve(protocol, tmp_path)
+    p, calls = provider(config, workdir), []
+    rehearse = p.rehearse
+    p.rehearse = lambda ids: calls.append("rehearse") or rehearse(ids)
+    p.source_check = lambda sync=True: calls.append("check") or ("synthetic:v1", SOURCES)
+    score.score(workdir, config, holdout=p, authorizer="owner", synthetic_root=tmp_path)
+    assert calls == ["rehearse", "check"]
+
+
+def test_a_survivor_with_a_regime_operator_is_refused_before_the_look(
+    search, tmp_path, monkeypatch
+):
+    config, workdir = search
+    protocol = prepare(config, workdir, provider(config, workdir))
+    approve(protocol, tmp_path)
+    monkeypatch.setattr(holdout_returns.tree, "uses_regime", lambda node: True)
+    with pytest.raises(holdout_returns.NotReproduced, match="regime"):
+        score.score(
+            workdir,
+            config,
+            holdout=provider(config, workdir),
+            authorizer="owner",
+            synthetic_root=tmp_path,
+        )
+    assert gate_looks() == []
+
+
+def test_any_error_for_one_survivor_in_the_look_fails_it_alone(search, tmp_path, monkeypatch):
+    config, workdir = search
+    protocol = prepare(config, workdir, provider(config, workdir))
+    approve(protocol, tmp_path)
+    real = holdout_returns.factor_outcome
+
+    def out_of_memory(node, panel, specs):
+        if panel.holdout and not out_of_memory.done:
+            out_of_memory.done = True
+            raise MemoryError("panel too large")
+        return real(node, panel, specs)
+
+    out_of_memory.done = False
+    monkeypatch.setattr(holdout_returns, "factor_outcome", out_of_memory)
+    score.score(
+        workdir,
+        config,
+        holdout=provider(config, workdir),
+        authorizer="owner",
+        synthetic_root=tmp_path,
+    )
+    saved = pd.read_parquet(workdir / score.HOLDOUT_RETURNS_FILE)
+    record = json.loads((workdir / holdout_returns.REPRODUCTION_FILE).read_text())
+    assert list(record["errors"].values()) == ["MemoryError: panel too large"]
+    assert len(saved.columns) == len(protocol.payload["candidate_ids"])
+
+
+def test_the_returns_are_saved_before_the_reproduction_record(search, tmp_path, monkeypatch):
+    config, workdir = search
+    protocol = prepare(config, workdir, provider(config, workdir))
+    approve(protocol, tmp_path)
+
+    def disk_full(self):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(holdout_returns.HoldoutReturns, "write_reproduction", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        score.score(
+            workdir,
+            config,
+            holdout=provider(config, workdir),
+            authorizer="owner",
+            synthetic_root=tmp_path,
+        )
+    assert (workdir / score.HOLDOUT_RETURNS_FILE).is_file()
