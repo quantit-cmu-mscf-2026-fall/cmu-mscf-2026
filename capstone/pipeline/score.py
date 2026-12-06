@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from capstone import gate, holdout_authority, intake
+from capstone import envelope, gate, holdout_authority, intake
 from capstone.artifacts import canonical, digest
 from capstone.funnel import thresholds_dict
 from capstone.pipeline import e2e, manifest, stage3
@@ -84,6 +84,10 @@ def _check_frozen(inputs: GateInputs, config: E2EConfig) -> None:
         raise holdout_authority.HoldoutSealed(
             f"{config.run_id}: a real look needs a run registered under a frozen registration"
         )
+    if record["file_digest"] != envelope.FROZEN_SHA256:
+        raise holdout_authority.HoldoutSealed(
+            f"{config.run_id}: {record['file']} is not the committed frozen registration"
+        )
     if record["file_digest"] != hashlib.sha256((REPO / record["file"]).read_bytes()).hexdigest():
         raise holdout_authority.HoldoutSealed(
             f"{record['file']} changed since {config.run_id} was registered against it"
@@ -134,9 +138,8 @@ def _saving(holdout, path: Path):
     """`holdout`, with what it returns saved to `path` before the gate checks it."""
 
     def provider(ids, start, end, access):
-        frame = holdout(ids, start, end, access)
-        if isinstance(frame, pd.DataFrame):
-            frame.to_parquet(path)
+        frame = pd.DataFrame(holdout(ids, start, end, access))
+        frame.to_parquet(path)
         return frame
 
     return provider
