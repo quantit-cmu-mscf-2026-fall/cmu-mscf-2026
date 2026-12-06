@@ -14,7 +14,7 @@ from test_pipeline_manifest import REAL, _register, _registered
 from capstone import envelope, gate, runlog
 from capstone import holdout_authority as authority
 from capstone.factors.evaluation import build_panel
-from capstone.pipeline import e2e, score, stage3
+from capstone.pipeline import e2e, holdout_returns, score, stage3
 from capstone.pipeline.config import REPO, Stage3Settings
 
 DATASET = "synthetic:e2e-market"
@@ -204,6 +204,34 @@ def test_a_frozen_file_changed_after_registration_is_refused(tmp_path, panel, le
     assert gate_looks() == []
 
 
+def test_a_real_look_needs_a_rehearsed_provider(tmp_path, panel, ledger, monkeypatch):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    config, found, workdir = _registered(tmp_path, panel, **REAL)
+    _register(config, found, workdir)
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    with pytest.raises(authority.HoldoutSealed, match="rehearsed first"):
+        score.prepare_holdout(
+            workdir, config, dataset=authority.REAL_DATASET, source_version="v1", sources=SOURCES
+        )
+    assert not (workdir / score.PROTOCOL_FILE).exists()
+
+
+def test_a_real_looks_provider_must_be_this_runs_holdout_returns(
+    tmp_path, panel, ledger, monkeypatch
+):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    config, found, workdir = _registered(tmp_path, panel, **REAL)
+    _register(config, found, workdir)
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    with pytest.raises(authority.HoldoutSealed, match="this run's HoldoutReturns"):
+        score.score(workdir, config, holdout=Provider(), authorizer="owner")
+    assert gate_looks() == []
+
+
 def test_the_committed_frozen_file_has_the_pinned_digest():
     data = (REPO / "scripts" / "gate_frozen.json").read_bytes()
     assert hashlib.sha256(data).hexdigest() == envelope.FROZEN_SHA256
@@ -235,3 +263,26 @@ def test_holdout_returns_that_are_not_a_frame_are_still_saved(tmp_path):
     returned = provider(["a"], "2021-01-04", "2021-01-05", None)
     assert isinstance(returned, pd.DataFrame)
     assert list(pd.read_parquet(path).columns) == ["a"]
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"reader": lambda start, end, access: None},
+        {"loader": lambda start, end: None},
+        {"source_check": lambda sync=True: ("v1", SOURCES)},
+        {"workdir": "elsewhere"},
+    ],
+)
+def test_a_real_looks_provider_must_use_its_own_parts(tmp_path, panel, ledger, monkeypatch, part):
+    history = stage3.factor_frame(Stage3Settings("synthetic"), pd.bdate_range("1980", "2030"))
+    monkeypatch.setattr(stage3, "load_ff5_momentum", lambda: history)
+    monkeypatch.setattr(envelope, "check", lambda *args: ({}, []))
+    config, found, workdir = _registered(tmp_path, panel, **REAL)
+    _register(config, found, workdir)
+    monkeypatch.setattr(score.gate, "reaches_real_holdout", lambda registered: True)
+    parts = {"workdir": workdir, "config": config} | part
+    holdout = holdout_returns.HoldoutReturns(**parts)
+    with pytest.raises(authority.HoldoutSealed, match="this run's HoldoutReturns"):
+        score.score(workdir, config, holdout=holdout, authorizer="owner")
+    assert gate_looks() == []

@@ -496,9 +496,15 @@ holdout through `open_once` and writes the report. A protocol binds the
 `capstone` code and the library versions it was prepared under: if either
 changes before `score`, it can never be scored, and the dataset takes no
 other protocol. So it is prepared only on the code that will score, with the
-real-data provider merged, and nothing changes until the look. Still to build: the
-real-data provider of the survivors' holdout returns (a panel past 2020, read
-under the look's access).
+real-data provider merged, and nothing changes until the look. The provider
+(`pipeline.holdout_returns.HoldoutReturns`) reads the shared daily file from
+the search's start to the holdout's end once, under the look's access, builds
+one panel over the span (`evaluation.holdout_panel`, refused without that
+access) and trades each survivor's stored factor through the search's own code
+(`evaluation.factor_outcome`); nothing is logged as a trial. A real protocol is
+saved only after the provider is rehearsed on the search period and reproduces
+the saved search matrix for the survivors; inside the look, the search-period
+part is compared again and recorded (`holdout_reproduction.json`).
 
 **Superseded hashes (2026-11-18).** `8bda49ec…` and `5e89d78a…` are superseded by `5f590f13…`.
 The decision rule, q, stage thresholds and data are unchanged. `5e89d78a…` → `8bda49ec…` added the

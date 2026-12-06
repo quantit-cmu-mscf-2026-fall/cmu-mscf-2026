@@ -24,8 +24,9 @@ import pandas as pd
 from capstone import envelope, gate, holdout_authority, intake
 from capstone.artifacts import canonical, digest
 from capstone.funnel import thresholds_dict
-from capstone.pipeline import e2e, manifest, stage3
+from capstone.pipeline import e2e, holdout_returns, manifest, stage3
 from capstone.pipeline.config import REPO, E2EConfig
+from capstone.pipeline.holdout_returns import HoldoutReturns
 from capstone.pipeline.search_identity import config_digest
 from capstone.scorecard import GateResult, write_report
 
@@ -110,12 +111,40 @@ def _check_frozen(inputs: GateInputs, config: E2EConfig) -> None:
         )
 
 
+def _check_provider(holdout, protocol, workdir: Path, config: E2EConfig, real: bool) -> None:
+    """Before the look: a real look's provider is this run's `HoldoutReturns`, and a
+    `HoldoutReturns` under a protocol reads the frozen sources and still reproduces
+    the search matrix for the protocol's candidates."""
+    is_ours = (
+        isinstance(holdout, HoldoutReturns)
+        and holdout.workdir.resolve() == workdir.resolve()
+        and config_digest(holdout.config) == config_digest(config)
+        and holdout.reader is holdout_returns._shared_reader
+        and holdout.loader is None
+        and holdout.source_check is holdout_returns.sources
+    )
+    if real and not is_ours:
+        raise holdout_authority.HoldoutSealed(
+            "a real look's provider must be this run's HoldoutReturns (pipeline.holdout_returns)"
+        )
+    if protocol is None or not isinstance(holdout, HoldoutReturns):
+        return
+    row = protocol.payload
+    holdout.rehearse(row["candidate_ids"])
+    if (row["source_version"], row["sources"]) != holdout.source_check(sync=False):
+        raise holdout_authority.HoldoutSealed(
+            "the data the provider would read is not the protocol's frozen sources"
+        )
+
+
 def _saving(holdout, path: Path):
     """`holdout`, with what it returns saved to `path` before the gate checks it."""
 
     def provider(ids, start, end, access):
         frame = pd.DataFrame(holdout(ids, start, end, access))
         frame.to_parquet(path)
+        if isinstance(holdout, HoldoutReturns):
+            holdout.write_reproduction()
         return frame
 
     return provider
@@ -132,21 +161,35 @@ def prepare_holdout(
     dataset: str,
     source_version: str,
     sources: dict[str, str],
+    provider=None,
 ) -> holdout_authority.FinalHoldoutProtocol | None:
     """The frozen protocol for this search's one look, saved for review (None: no
     survivor). `dataset` must be `holdout_authority.REAL_DATASET` exactly when the
     registered holdout is the real one (`gate.reaches_real_holdout`); `sources` maps
     each file the holdout read will use to its SHA-256. The manifest's envelope check
-    is cited as the calibration evidence. For a real look, refuses a run not registered
-    under its config's frozen registration, or one whose frozen file has changed."""
+    is cited as the calibration evidence. `provider` (a `holdout_returns.HoldoutReturns`)
+    is rehearsed on the search period first: it must reproduce the saved search matrix
+    for the survivors, and `source_version` and `sources` must be what it will read
+    (`provider.source_check()`). For a real look, refuses a run not registered under its config's
+    frozen registration, one whose frozen file has changed, and no provider."""
     inputs = gate_inputs(workdir, config)
     _check_frozen(inputs, config)
+    registered = inputs.registered
+    if provider is None and gate.reaches_real_holdout(registered):
+        raise holdout_authority.HoldoutSealed(
+            f"{config.run_id}: a real look needs its holdout provider rehearsed first"
+        )
     survivors = gate.stage3_survivors(
         inputs.registered, inputs.returns, inputs.family, factors=inputs.factors
     )
     if not survivors:
         return None
-    registered = inputs.registered
+    if provider is not None:
+        if (source_version, sources) != provider.source_check():
+            raise holdout_authority.HoldoutSealed(
+                "the protocol's source version and sources are not what the provider will read"
+            )
+        provider.rehearse(list(survivors))
     if (dataset == holdout_authority.REAL_DATASET) != gate.reaches_real_holdout(registered):
         raise holdout_authority.HoldoutSealed(
             f"{config.run_id}: dataset {dataset!r} does not match the registered holdout"
@@ -201,12 +244,17 @@ def score(
     """Run the registered gate once under the saved protocol and write its report;
     returns the result. The holdout returns are saved to `HOLDOUT_RETURNS_FILE` as
     soon as the provider gives them. Refuses, before anything is opened, survivors
-    without a saved protocol (`prepare_holdout` first), an edited protocol file, and
-    what `prepare_holdout` refuses for a real look."""
+    without a saved protocol (`prepare_holdout` first), an edited protocol file, what
+    `prepare_holdout` refuses for a real look, a real look's provider that is not this
+    run's `HoldoutReturns`, and a `HoldoutReturns` whose data is not the protocol's
+    frozen sources or that no longer reproduces the search matrix."""
     workdir = Path(workdir)
     inputs = gate_inputs(workdir, config)
     _check_frozen(inputs, config)
     protocol = _saved_protocol(workdir)
+    _check_provider(
+        holdout, protocol, workdir, config, gate.reaches_real_holdout(inputs.registered)
+    )
     if protocol is None and gate.stage3_survivors(
         inputs.registered, inputs.returns, inputs.family, factors=inputs.factors
     ):
